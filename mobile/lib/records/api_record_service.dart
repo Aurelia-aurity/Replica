@@ -447,10 +447,22 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       upload.cancelToken.throwIfCancelled();
       // An earlier transfer may have stored the file even though its answer
       // was lost: ask the server first (contract: '끊긴 전송·응답 유실').
-      if (upload.transferStarted && await _completedAlready(upload)) {
-        upload.stage = UploadStage.done;
+      if (upload.transferStarted) {
+        // The answer may finish the record, so cancelling waits for it.
+        upload.confirming = true;
         onStageChanged();
-        return;
+        final bool stored;
+        try {
+          stored = await _completedAlready(upload);
+        } finally {
+          upload.confirming = false;
+        }
+        if (stored) {
+          upload.stage = UploadStage.done;
+          onStageChanged();
+          return;
+        }
+        onStageChanged();
       }
       upload.cancelToken.throwIfCancelled();
       if (upload.originalStored) {
@@ -507,10 +519,20 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       throw _recordDeleting;
     }
     if (existing.status == RecordStatus.failed) throw _recordFailed;
-    if (existing.status == RecordStatus.uploading) {
+    if (existing.status != RecordStatus.uploading) {
+      // Finished already (an answer was lost, or another request finished
+      // it): it must hold this upload's speaker choice to count as such.
+      await _checkStoredSpeakers(upload, existing);
+    } else {
       try {
         await _uploaded(upload);
       } on BackendFailure catch (failure) {
+        if (failure.code == 'CONFLICT') {
+          await _settleConflict(upload, failure);
+          upload.cancelToken.throwIfCancelled();
+          upload.stage = UploadStage.done;
+          return false;
+        }
         if (failure.code != 'UPLOAD_MISSING') rethrow;
         // Send it again: to the same signature, or to a new one when the
         // reservation gave none (it had said the original was stored).
@@ -543,6 +565,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     }
     if (existing?.status == RecordStatus.failed) throw _recordFailed;
     if (existing != null && existing.status != RecordStatus.uploading) {
+      await _checkStoredSpeakers(upload, existing);
       upload.stage = UploadStage.done;
       return;
     }
@@ -574,6 +597,68 @@ class ApiRecordService extends RecordService implements RecordApiClient {
         : UploadStage.done;
   }
 
+  /// Whether this upload states a speaker choice the stored record must hold.
+  bool _choseSpeakers(RecordUpload upload) =>
+      policy.sendSpeakerSelection &&
+      (upload.targetSpeaker != null || upload.speakersChanged);
+
+  /// A record already past `uploading` keeps the speakers it was confirmed
+  /// with; `/uploaded` never changes them. When they are not this upload's
+  /// choice, the upload is marked as a conflict instead of a plain success.
+  Future<void> _checkStoredSpeakers(
+    RecordUpload upload,
+    RecordEntry record,
+  ) async {
+    if (!_choseSpeakers(upload)) return;
+    final stored = record.speakers;
+    if (stored != null) {
+      if (!stored.matches(upload.targetSpeaker, upload.providerSpeaker)) {
+        _markConflict(upload, stored);
+      }
+      return;
+    }
+    // The record does not show its speakers: the server compares them.
+    if (!upload.speakersChanged) return;
+    try {
+      await _uploaded(upload);
+    } on BackendFailure catch (failure) {
+      if (failure.code != 'CONFLICT') rethrow;
+      await _settleConflict(upload, failure);
+    }
+  }
+
+  /// 409 `CONFLICT` from `/uploaded`: the record failed, is being deleted, or
+  /// was already confirmed with other speakers. Looks it up again to tell
+  /// which (contract: '기록을 다시 조회해 저장된 화자를 확인하고 알림').
+  Future<void> _settleConflict(
+    RecordUpload upload,
+    BackendFailure conflict,
+  ) async {
+    final record = await _find(upload.id);
+    if (record == null) throw _recordMissing;
+    switch (record.status) {
+      case RecordStatus.deleting:
+        throw _recordDeleting;
+      case RecordStatus.failed:
+        throw _recordFailed;
+      case RecordStatus.uploading:
+        throw conflict;
+      case RecordStatus.uploaded ||
+          RecordStatus.processing ||
+          RecordStatus.ready:
+        final stored = record.speakers;
+        if (stored == null ||
+            !stored.matches(upload.targetSpeaker, upload.providerSpeaker)) {
+          _markConflict(upload, stored);
+        }
+    }
+  }
+
+  void _markConflict(RecordUpload upload, StoredSpeakers? stored) {
+    upload.speakerConflict = true;
+    upload.storedSpeakers = stored;
+  }
+
   /// Asks `/uploaded` whether an earlier transfer already stored the file.
   /// `UPLOAD_MISSING` means it did not, and the file is sent.
   Future<bool> _completedAlready(RecordUpload upload) async {
@@ -581,11 +666,18 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       await _uploaded(upload);
       return true;
     } on BackendFailure catch (failure) {
+      if (failure.code == 'CONFLICT') {
+        await _settleConflict(upload, failure);
+        return true;
+      }
       if (failure.code != 'UPLOAD_MISSING') rethrow;
       upload.transferStarted = false;
       return false;
     }
   }
+
+  @override
+  Future<RecordEntry?> fetchRecord(String recordId) => _find(recordId);
 
   @override
   Future<void> completeUpload(

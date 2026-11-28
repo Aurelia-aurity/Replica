@@ -45,8 +45,14 @@ class _Waiting extends PreviewRecordService {
   final answers = <BackendFailure?>[];
   var entries = [_waiting];
 
+  /// What a lookup after 409 `CONFLICT` finds.
+  RecordEntry? lookedUp;
+
   @override
   Future<List<RecordEntry>> list() async => entries;
+
+  @override
+  Future<RecordEntry?> fetchRecord(String recordId) async => lookedUp;
 
   @override
   Future<void> completeUpload(
@@ -172,24 +178,90 @@ void main() {
       expect(check.providerSpeaker, isNull);
     });
 
-    test(
-      'a record that cannot continue says so and can be checked again',
-      () async {
-        service.answers.add(
-          const BackendFailure(
-            BackendFailureKind.generic,
-            code: 'CONFLICT',
-            statusCode: 409,
-          ),
+    const conflict = BackendFailure(
+      BackendFailureKind.generic,
+      code: 'CONFLICT',
+      statusCode: 409,
+    );
+    RecordEntry looked(RecordStatus status, {StoredSpeakers? speakers}) =>
+        RecordEntry(
+          id: _waiting.id,
+          name: _waiting.name,
+          kind: RecordKind.text,
+          status: status,
+          createdAt: _waiting.createdAt,
+          speakers: speakers,
         );
+
+    test(
+      'a failed record found after 409 says so and can be checked again',
+      () async {
+        service
+          ..answers.add(conflict)
+          ..lookedUp = looked(RecordStatus.failed);
         await check.load();
         expect(check.analysis, isNull);
+        expect(check.done, isFalse);
+        expect(check.error, contains('처리하지 못했어요'));
         expect(check.error, contains('삭제하고 새로 올려'));
         await check.load();
         expect(service.calls, [null, null]);
         expect(check.done, isTrue);
       },
     );
+
+    test(
+      '409 for other stored speakers tells which ones the record keeps',
+      () async {
+        service.answers.addAll([
+          _speakerError('SPEAKER_REQUIRED', ['엄마', '나']),
+          conflict,
+        ]);
+        service.lookedUp = looked(
+          RecordStatus.uploaded,
+          speakers: const StoredSpeakers(target: '나', provider: '엄마'),
+        );
+        await check.load();
+        check.selectTarget('엄마');
+        check.selectProvider('나');
+        await check.send();
+        expect(check.done, isTrue);
+        expect(check.conflict, isTrue);
+        expect(check.storedSpeakers!.target, '나');
+        expect(check.error, isNull);
+      },
+    );
+
+    test('409 for the same stored speakers is a plain success', () async {
+      service.answers.addAll([
+        _speakerError('SPEAKER_REQUIRED', ['엄마', '나']),
+        conflict,
+      ]);
+      service.lookedUp = looked(
+        RecordStatus.ready,
+        speakers: const StoredSpeakers(target: ' 엄마 ', provider: '나'),
+      );
+      await check.load();
+      check.selectTarget('엄마');
+      check.selectProvider('나');
+      await check.send();
+      expect(check.done, isTrue);
+      expect(check.conflict, isFalse);
+    });
+
+    test('409 for a record being deleted or gone is explained', () async {
+      service
+        ..answers.add(conflict)
+        ..lookedUp = looked(RecordStatus.deleting);
+      await check.load();
+      expect(check.error, contains('삭제되고 있어요'));
+      service
+        ..answers.add(conflict)
+        ..lookedUp = null;
+      await check.load();
+      expect(check.error, contains('찾을 수 없어요'));
+      expect(check.done, isFalse);
+    });
   });
 
   testWidgets('SC-03 shows 확인 필요 and continues with the server speakers', (

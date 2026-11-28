@@ -18,6 +18,20 @@ enum ReviewProfileState {
   failed,
 }
 
+/// The speaker pair stored on a record (`target_speaker`, `provider_speaker`).
+class StoredSpeakers {
+  const StoredSpeakers({this.target, this.provider});
+  final String? target;
+  final String? provider;
+
+  /// Whether [target] and [provider] are the stored pair, comparing names
+  /// after trimming as the server does.
+  bool matches(String? target, String? provider) =>
+      _same(this.target, target) && _same(this.provider, provider);
+
+  static bool _same(String? a, String? b) => a?.trim() == b?.trim();
+}
+
 class RecordEntry {
   const RecordEntry({
     required this.id,
@@ -32,6 +46,7 @@ class RecordEntry {
     ReviewProfileState? personalization,
     this.confirmedAt,
     this.errorCode,
+    this.speakers,
   }) : personalization =
            personalization ??
            (confirmed ||
@@ -56,6 +71,10 @@ class RecordEntry {
 
   /// Safe failure code from the server record (never a raw message).
   final String? errorCode;
+
+  /// The speakers the server stored for a KakaoTalk record; null when the
+  /// record object did not carry the fields.
+  final StoredSpeakers? speakers;
 
   /// Saved successfully according to the current UI completion rule.
   bool get confirmed => personalization == ReviewProfileState.reflected;
@@ -94,6 +113,7 @@ class RecordEntry {
     personalization: personalization ?? this.personalization,
     confirmedAt: confirmedAt ?? this.confirmedAt,
     errorCode: errorCode ?? this.errorCode,
+    speakers: speakers,
   );
 
   RecordEntry withTextConfirmed() => copyWith(textConfirmed: true);
@@ -106,6 +126,14 @@ class RecordEntry {
     createdAt: DateTime.parse(json['created_at'] as String),
     sizeBytes: json['size_bytes'] as int?,
     errorCode: json['error_code'] as String?,
+    speakers:
+        json.containsKey('target_speaker') ||
+            json.containsKey('provider_speaker')
+        ? StoredSpeakers(
+            target: json['target_speaker'] as String?,
+            provider: json['provider_speaker'] as String?,
+          )
+        : null,
   );
 
   String get statusLabel => switch (status) {
@@ -292,6 +320,18 @@ class RecordUpload {
   /// The speakers were chosen again after the server refused them, so the
   /// next `/uploaded` carries them (an explicit null clears a value).
   bool speakersChanged = false;
+
+  /// The record was already confirmed with other speakers than this upload's
+  /// choice (for example by another device). It is stored, but not with the
+  /// chosen speakers, which this upload cannot change. [storedSpeakers] holds
+  /// what the server keeps when it said so.
+  bool speakerConflict = false;
+  StoredSpeakers? storedSpeakers;
+
+  /// `/uploaded` is being asked whether an earlier transfer already stored
+  /// the file. Cancelling is locked meanwhile: the answer may finish the
+  /// record, and a finished record is never deleted.
+  bool confirming = false;
 
   /// Body of `POST /records/{id}/uploaded`. Leaving the keys out keeps the
   /// reserved values.

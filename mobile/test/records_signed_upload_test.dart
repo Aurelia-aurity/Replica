@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -107,6 +108,24 @@ class _Server {
   /// `DELETE` answers 503 without creating a deletion job.
   var failDelete = false;
 
+  /// Record lookups carry `target_speaker` and `provider_speaker`.
+  var exposeSpeakers = false;
+
+  /// Another request confirms the latest record with these speakers.
+  void confirmedElsewhere(String target, [String? provider]) {
+    final id = reservationIds.last;
+    _status[id] = 'uploaded';
+    _target[id] = target;
+    _provider[id] = provider;
+  }
+
+  /// The next `/uploaded` loses a race: another request confirms the record
+  /// with these speakers first.
+  (String, String?)? raceOnUploaded;
+
+  /// Holds `/uploaded` answers until completed.
+  Completer<void>? holdUploaded;
+
   /// Deletes [id] as another request would have: a job exists already.
   void deletedElsewhere(String id) {
     deletedIds.add(id);
@@ -211,7 +230,13 @@ class _Server {
       return _json({}, 404);
     }
     if (request.method == 'GET') {
-      return _json(recordJson(id, status: _status[id]!), 200);
+      return _json({
+        ...recordJson(id, status: _status[id]!),
+        if (exposeSpeakers) ...{
+          'target_speaker': _target[id],
+          'provider_speaker': _provider[id],
+        },
+      }, 200);
     }
     if (request.method == 'DELETE') {
       if (failDelete) {
@@ -222,6 +247,27 @@ class _Server {
       return _json(_job(id), 202);
     }
     if (path == '/records/{id}/uploaded') {
+      await holdUploaded?.future;
+      final race = raceOnUploaded;
+      if (race != null) {
+        raceOnUploaded = null;
+        confirmedElsewhere(race.$1, race.$2);
+        return _json(_error('CONFLICT', retryable: false), 409);
+      }
+      if (_status[id] == 'uploaded') {
+        // Confirmed already: a different speaker value is a conflict.
+        final sent = bytes.isEmpty
+            ? <String, Object?>{}
+            : jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        final differs =
+            (sent.containsKey('target_speaker') &&
+                sent['target_speaker'] != _target[id]) ||
+            (sent.containsKey('provider_speaker') &&
+                sent['provider_speaker'] != _provider[id]);
+        return differs
+            ? _json(_error('CONFLICT', retryable: false), 409)
+            : _json(recordJson(id, status: 'uploaded'), 200);
+      }
       if (_status[id] == 'failed') {
         return _json(_error('CONFLICT', retryable: false), 409);
       }
@@ -1115,6 +1161,183 @@ void main() {
       await tester.runAsync(pumpEventQueue);
       expect(server.deletedIds, [id]);
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('speakers already confirmed elsewhere', () {
+    Future<RecordController> waitingForSpeakers() async {
+      server
+        ..checkSpeakers = true
+        ..fileSpeakers = ['엄마', '나'];
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      c.select(file('synthetic.txt'));
+      c.setConsent(true);
+      await pumpEventQueue();
+      await c.send();
+      expect(c.speakerRecovery, isTrue);
+      return c;
+    }
+
+    test('other stored speakers are a conflict, not a plain success', () async {
+      final c = await waitingForSpeakers();
+      server
+        ..exposeSpeakers = true
+        ..confirmedElsewhere('나', '엄마');
+      c.selectTarget('엄마');
+      c.selectProvider('나');
+      server.calls.clear();
+      await c.send();
+      // The lookup shows it finished with other speakers; nothing is resent
+      // (the list refresh after it follows).
+      expect(server.calls.first, 'GET /records/{id}');
+      expect(
+        server.calls.where((c) => c.startsWith('POST') || c.startsWith('PUT')),
+        isEmpty,
+      );
+      expect(c.uploadSucceeded, isTrue);
+      expect(c.speakerConflict, isTrue);
+      expect(c.speakerConflictMessage, contains('대화 상대: 나, 제공자: 엄마'));
+    });
+
+    testWidgets('SC-04 shows the conflict instead of a plain success', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 2000);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      late RecordController c;
+      await tester.runAsync(() async {
+        c = await waitingForSpeakers();
+        server
+          ..exposeSpeakers = true
+          ..confirmedElsewhere('나', '엄마');
+        c.selectTarget('엄마');
+        c.selectProvider('나');
+        await c.send();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RecordUploadScreen(controller: c, picker: () async => null),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('record-speaker-conflict')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('이미 다른 화자로 확정됐어요'), findsOneWidget);
+      expect(find.textContaining('반영됨 · 기록을 저장했어요'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('the same stored speakers are a plain success', () async {
+      final c = await waitingForSpeakers();
+      server
+        ..exposeSpeakers = true
+        ..confirmedElsewhere('엄마', '나');
+      c.selectTarget('엄마');
+      c.selectProvider('나');
+      await c.send();
+      expect(c.uploadSucceeded, isTrue);
+      expect(c.speakerConflict, isFalse);
+      expect(c.speakerConflictMessage, isNull);
+    });
+
+    test('without stored speakers on the record the server compares', () async {
+      final c = await waitingForSpeakers();
+      server.confirmedElsewhere('나', '엄마');
+      c.selectTarget('엄마');
+      c.selectProvider('나');
+      server.calls.clear();
+      await c.send();
+      // `/uploaded` answers 409, and the record is looked up again (the list
+      // refresh after it follows).
+      expect(server.calls.take(3), [
+        'GET /records/{id}',
+        'POST /records/{id}/uploaded',
+        'GET /records/{id}',
+      ]);
+      expect(c.speakerConflict, isTrue);
+      expect(c.speakerConflictMessage, isNot(contains('대화 상대:')));
+    });
+
+    test('a 409 race at completion is looked up again', () async {
+      server
+        ..exposeSpeakers = true
+        ..raceOnUploaded = ('나', null);
+      final attempt = RecordUpload(
+        file: file('synthetic.txt'),
+        consentAt: _now,
+        consentVersion: 'test',
+        targetSpeaker: '엄마',
+      );
+      await service().upload(attempt, () {});
+      expect(attempt.stage, UploadStage.done);
+      expect(attempt.speakerConflict, isTrue);
+      expect(attempt.storedSpeakers!.target, '나');
+    });
+
+    test('a failed record behind a 409 is reported as failed', () async {
+      final attempt = upload();
+      final api = service();
+      server.puts.add(_Put.lostAfterStore);
+      await expectLater(api.upload(attempt, () {}), throwsA(anything));
+      server
+        ..markFailed()
+        ..calls.clear();
+      await expectLater(
+        api.upload(attempt, () {}),
+        throwsA(
+          isA<BackendFailure>().having((f) => f.code, 'code', 'RECORD_FAILED'),
+        ),
+      );
+    });
+  });
+
+  group('cancelling while the completion is checked', () {
+    test(
+      'cancel is locked while /uploaded decides after a lost answer',
+      () async {
+        server.puts.add(_Put.lostAfterStore);
+        final c = RecordController(service());
+        addTearDown(c.dispose);
+        c.select(file('voice.m4a'));
+        c.setConsent(true);
+        await c.send();
+        expect(c.uploadRetryAllowed, isTrue);
+        server.holdUploaded = Completer<void>();
+        final sending = c.send();
+        await pumpEventQueue();
+        expect(c.attempt!.confirming, isTrue);
+        expect(c.canCancelUpload, isFalse);
+        c.cancelUpload();
+        expect(c.cancelling, isFalse);
+        server.holdUploaded!.complete();
+        await sending;
+        // The record was finished by that answer and is kept.
+        expect(c.uploadSucceeded, isTrue);
+        expect(c.uploadNotice, isNull);
+        expect(server.deletedIds, isEmpty);
+      },
+    );
+
+    test('cancel is allowed again when the file has to be sent', () async {
+      server.puts.addAll([_Put.unauthorized, _Put.ok]);
+      final api = service();
+      final attempt = upload();
+      var sawConfirming = false;
+      var cancellableAfter = false;
+      await api.upload(attempt, () {
+        if (attempt.confirming) sawConfirming = true;
+        if (sawConfirming && !attempt.confirming) cancellableAfter = true;
+      });
+      // A refused PUT made the next try ask /uploaded (UPLOAD_MISSING) first.
+      expect(sawConfirming, isTrue);
+      expect(cancellableAfter, isTrue);
+      expect(attempt.confirming, isFalse);
+      expect(attempt.stage, UploadStage.done);
     });
   });
 

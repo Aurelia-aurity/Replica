@@ -59,6 +59,10 @@ abstract class RecordService
   Future<void> retryProcessing(String id) =>
       throw UnsupportedError('Retry API not agreed');
 
+  /// `GET /records/{id}`; null when the record is not found (404).
+  Future<RecordEntry?> fetchRecord(String recordId) =>
+      throw UnsupportedError('Record lookup not connected');
+
   /// `POST /records/{id}/uploaded` for a record waiting at a speaker check.
   /// Without [speakers] the server reads the file again and its 422 carries
   /// `error.speakers`; with them the choice is sent (null clears a value).
@@ -406,6 +410,9 @@ class SessionRecordService extends RecordService {
   @override
   Future<void> retryProcessing(String id) =>
       backend.run(() => delegate.retryProcessing(id));
+  @override
+  Future<RecordEntry?> fetchRecord(String recordId) =>
+      backend.run(() => delegate.fetchRecord(recordId));
   @override
   Future<void> completeUpload(
     String recordId, {

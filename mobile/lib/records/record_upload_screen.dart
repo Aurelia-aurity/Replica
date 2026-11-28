@@ -300,7 +300,22 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
                           ),
                         ),
                       ),
-                    if (c.uploadSucceeded)
+                    if (c.speakerConflictMessage case final conflict?)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            conflict,
+                            key: const ValueKey('record-speaker-conflict'),
+                            style: const TextStyle(
+                              color: aiAmber,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (c.uploadSucceeded)
                       Padding(
                         padding: EdgeInsets.only(top: 16),
                         child: Text(

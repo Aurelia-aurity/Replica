@@ -23,6 +23,12 @@ class SpeakerCheckController extends ChangeNotifier {
   bool done = false;
   String? error;
 
+  /// The record turned out to be confirmed already with other speakers than
+  /// the ones sent (409 `CONFLICT`, then looked up again). It is finished, but
+  /// not with this choice. [storedSpeakers] is what the server keeps.
+  bool conflict = false;
+  StoredSpeakers? storedSpeakers;
+
   /// The speakers the server found; null until it answered with them.
   TextAnalysis? analysis;
   String? targetSpeaker;
@@ -101,7 +107,9 @@ class SpeakerCheckController extends ChangeNotifier {
         );
         return;
       }
-      if (isSpeakerFailure(failure)) {
+      if (failure.code == 'CONFLICT') {
+        await _afterConflict(speakers);
+      } else if (isSpeakerFailure(failure)) {
         _choose(failure.speakers ?? const []);
       } else {
         error = _message(failure);
@@ -117,6 +125,49 @@ class SpeakerCheckController extends ChangeNotifier {
     }
   }
 
+  /// 409 `CONFLICT`: the record failed, is being deleted, or was confirmed
+  /// already with other speakers. Looks it up again to tell which, as the
+  /// contract asks, instead of telling the user to delete it in every case.
+  Future<void> _afterConflict(Map<String, String?>? sent) async {
+    final RecordEntry? record;
+    try {
+      record = await service.fetchRecord(entry.id);
+    } catch (_) {
+      if (_disposed) return;
+      error = '기록 상태를 확인하지 못했어요. 다시 시도해 주세요.';
+      return;
+    }
+    if (_disposed) return;
+    switch (record?.status) {
+      case null:
+        error = '기록을 찾을 수 없어요. 이미 삭제됐을 수 있어요. 기록 목록을 새로고침해 주세요.';
+      case RecordStatus.deleting:
+        error = '이 기록은 삭제되고 있어요. 기록 목록에서 상태를 확인해 주세요.';
+      case RecordStatus.failed:
+        error = '서버에서 이 기록을 처리하지 못했어요. 이 기록을 삭제하고 새로 올려 주세요.';
+      case RecordStatus.uploading:
+        error = '확인하지 못했어요. 다시 시도해 주세요.';
+      case RecordStatus.uploaded ||
+          RecordStatus.processing ||
+          RecordStatus.ready:
+        done = true;
+        storedSpeakers = record!.speakers;
+        conflict = !_holds(storedSpeakers, sent);
+    }
+  }
+
+  /// Whether [stored] has every value that was [sent] (a key left out keeps
+  /// the reserved value, so it is not compared).
+  static bool _holds(StoredSpeakers? stored, Map<String, String?>? sent) {
+    if (sent == null) return true;
+    if (stored == null) return false;
+    bool same(String? a, String? b) => a?.trim() == b?.trim();
+    return (!sent.containsKey('target_speaker') ||
+            same(stored.target, sent['target_speaker'])) &&
+        (!sent.containsKey('provider_speaker') ||
+            same(stored.provider, sent['provider_speaker']));
+  }
+
   void _choose(List<String> names) {
     analysis = TextAnalysis.fromServer(names);
     if (!names.contains(targetSpeaker)) targetSpeaker = null;
@@ -127,7 +178,6 @@ class SpeakerCheckController extends ChangeNotifier {
 
   String _message(BackendFailure failure) => switch (failure.code) {
     'UPLOAD_MISSING' => '원본 파일이 서버에 없어요. 이 기록을 삭제하고 새로 올려 주세요.',
-    'CONFLICT' => '이 기록은 더 이상 이어서 올릴 수 없어요. 이 기록을 삭제하고 새로 올려 주세요.',
     'NOT_FOUND' => '기록을 찾을 수 없어요. 이미 삭제됐을 수 있어요. 기록 목록을 새로고침해 주세요.',
     'INVALID_INPUT' when failure.field == null =>
       '파일 내용을 처리하지 못했어요. 파일을 확인하고 이 기록을 삭제한 뒤 새로 올려 주세요.',
@@ -150,6 +200,16 @@ class RecordSpeakerCheckScreen extends StatefulWidget {
   @override
   State<RecordSpeakerCheckScreen> createState() =>
       _RecordSpeakerCheckScreenState();
+}
+
+String _conflictMessage(StoredSpeakers? stored) {
+  final target = stored?.target;
+  final provider = stored?.provider;
+  final kept = target == null
+      ? ''
+      : '(대화 상대: $target${provider == null ? '' : ', 제공자: $provider'})';
+  return '이 기록은 이미 다른 화자로 확정됐어요$kept. '
+      '고른 화자로는 바꿀 수 없어요. 바꾸려면 이 기록을 삭제한 뒤 새로 올려 주세요.';
 }
 
 class _RecordSpeakerCheckScreenState extends State<RecordSpeakerCheckScreen> {
@@ -234,7 +294,22 @@ class _RecordSpeakerCheckScreenState extends State<RecordSpeakerCheckScreen> {
                     ),
                   ),
                 ),
-              if (check.done)
+              if (check.done && check.conflict)
+                Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _conflictMessage(check.storedSpeakers),
+                      key: const ValueKey('speaker-check-conflict'),
+                      style: const TextStyle(
+                        color: aiAmber,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                )
+              else if (check.done)
                 const Padding(
                   padding: EdgeInsets.only(top: 16),
                   child: Text(

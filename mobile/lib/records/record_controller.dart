@@ -375,11 +375,33 @@ class RecordController extends ChangeNotifier {
               (!needsProvider || providerSpeaker != null)));
 
   /// Cancelling is possible until the file is fully transferred.
+  /// Cancelling is possible until the file is fully transferred, except
+  /// while `/uploaded` is asked whether an earlier transfer stored it: that
+  /// answer can finish the record, and a finished record is kept.
   bool get canCancelUpload =>
       uploading &&
       !cancelling &&
+      !(attempt?.confirming ?? false) &&
       (attempt?.stage == UploadStage.reserve ||
           attempt?.stage == UploadStage.transfer);
+
+  /// The upload finished, but the record was already confirmed with other
+  /// speakers than the ones chosen here (for example on another device).
+  bool get speakerConflict =>
+      uploadSucceeded && (attempt?.speakerConflict ?? false);
+
+  /// Says which speakers the record keeps when [speakerConflict].
+  String? get speakerConflictMessage {
+    if (!speakerConflict) return null;
+    final stored = attempt?.storedSpeakers;
+    final target = stored?.target;
+    final provider = stored?.provider;
+    final kept = target == null
+        ? ''
+        : '(대화 상대: $target${provider == null ? '' : ', 제공자: $provider'})';
+    return '이 기록은 이미 다른 화자로 확정됐어요$kept. '
+        '고른 화자로는 바꿀 수 없어요. 바꾸려면 기록 목록에서 이 기록을 삭제한 뒤 새로 올려 주세요.';
+  }
 
   Future<void> send() async {
     // Let the speaker lookup of the just-picked file finish first.
