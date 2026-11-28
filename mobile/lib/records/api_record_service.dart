@@ -396,7 +396,9 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       return null;
     }
     final existing = await _find(upload.id);
-    if (existing == null) return null;
+    // A record being deleted is hidden from lookups, so a 404 does not show
+    // that its original is gone: continue its deletion job if it has one.
+    if (existing == null) return _latestDeletionJob(upload.id);
     // An upload that already completed is a finished record: keep it.
     if (existing.status != RecordStatus.uploading &&
         existing.status != RecordStatus.deleting) {
@@ -404,6 +406,15 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     }
     // Deleting the same record again returns the existing job by contract.
     return deleteRecord(upload.id);
+  }
+
+  /// The newest deletion job of a record (the list is newest first), or
+  /// null when the record never had one.
+  Future<DeletionJob?> _latestDeletionJob(String recordId) async {
+    for (final job in await deletionJobs()) {
+      if (job.targetType == 'record' && job.targetId == recordId) return job;
+    }
+    return null;
   }
 
   @override

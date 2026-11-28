@@ -917,7 +917,11 @@ void main() {
       final calls = <String>[];
       late String id;
       final client = MockClient((request) async {
-        calls.add(request.method);
+        calls.add('${request.method} ${request.url.path.split('/')[1]}');
+        // No deletion job exists for this record.
+        if (request.url.path == '/deletion-jobs') {
+          return http.Response(jsonEncode({'items': []}), 200);
+        }
         if (missing) return http.Response('{}', 404);
         return http.Response(jsonEncode(recordJson(id, status: status)), 200);
       });
@@ -927,8 +931,9 @@ void main() {
       id = upload.id;
       expect(await api.discardUpload(upload), isNull);
       missing = true;
+      // A 404 may be a record being deleted: its deletion job is looked up.
       expect(await api.discardUpload(upload), isNull);
-      expect(calls, ['GET', 'GET']);
+      expect(calls, ['GET records', 'GET records', 'GET deletion-jobs']);
       // Never reserved: nothing to look up at all.
       calls.clear();
       await api.discardUpload(_upload(file('b.txt')));

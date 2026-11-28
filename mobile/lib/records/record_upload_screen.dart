@@ -78,6 +78,9 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
       final analysis = c.analysis;
       return PopScope(
         canPop: !busy,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) c.leaveUpload();
+        },
         child: Scaffold(
           backgroundColor: replicaBackground,
           appBar: AppBar(

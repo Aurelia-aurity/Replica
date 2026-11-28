@@ -239,6 +239,27 @@ class RecordController extends ChangeNotifier {
 
   // --- Selection and analysis ----------------------------------------------
 
+  /// The upload screen was left. A failed attempt the same record can never
+  /// recover from (retry disabled) is cleaned up now rather than when the next
+  /// upload starts, so the reservation does not stay `uploading`. A record
+  /// waiting for its speakers is kept: it continues from the list.
+  void leaveUpload() {
+    final left = attempt;
+    if (left == null ||
+        uploading ||
+        uploadSucceeded ||
+        uploadRetryAllowed ||
+        speakerRecovery ||
+        !left.reservationRequested) {
+      return;
+    }
+    attempt = null;
+    // The deletion card shows whether the request was made, is in progress
+    // or failed.
+    unawaited(_discardQuietly(left));
+    _changed();
+  }
+
   void beginSelection() {
     if (uploading) return;
     // A failed attempt that is abandoned must not leave a reservation behind.
@@ -434,12 +455,17 @@ class RecordController extends ChangeNotifier {
     var current = first;
     var restarted = false;
     var cleared = false;
+    // The record replaced after a size mismatch, whose deletion was requested.
+    String? replaced;
     while (true) {
       BackendFailure refused;
       try {
         await service.upload(current, _changed);
-        if (restarted) {
-          uploadNotice = '저장된 원본의 크기가 달라 이전 임시 기록을 지우고 새 기록으로 다시 올렸어요.';
+        if (replaced != null) {
+          // The deletion card may have a newer state by now.
+          uploadNotice =
+              '저장된 원본의 크기가 달라 새 기록으로 다시 올렸어요. '
+              '${_replacedDeletion(deletions[replaced]?.job)}';
         }
         return;
       } on BackendFailure catch (failure) {
@@ -455,12 +481,14 @@ class RecordController extends ChangeNotifier {
       }
       if (refused.code != 'UPLOAD_SIZE_MISMATCH') throw refused;
       // A failed delete request keeps the attempt, so retrying asks again.
-      await _discardUpload(current);
+      // `202` only creates the deletion job; it is not a finished deletion.
+      final job = await _discardUpload(current);
       if (_disposed) return;
       final unchanged = !restarted && await _hasReservedSize(current.file);
       if (_disposed) return;
       if (!unchanged) {
-        // The record is gone; picking the file again starts a new one.
+        // Its deletion is requested (see the deletion card); picking the file
+        // again starts a new record.
         attempt = null;
         throw BackendFailure(
           BackendFailureKind.generic,
@@ -468,12 +496,25 @@ class RecordController extends ChangeNotifier {
         );
       }
       restarted = true;
+      replaced = current.id;
       current = current.restart()..onProgress = _changed;
       attempt = current;
-      uploadNotice = '저장된 원본의 크기가 달라 이전 임시 기록을 지우고 새 기록으로 다시 올리고 있어요.';
+      uploadNotice =
+          '저장된 원본의 크기가 달라 새 기록으로 다시 올리고 있어요. '
+          '${_replacedDeletion(job)}';
       _changed();
     }
   }
+
+  /// How far deleting the replaced record has got. Only a `completed` job with
+  /// no remaining steps is a finished deletion.
+  String _replacedDeletion(DeletionJob? job) => job == null
+      ? '이전 임시 기록의 삭제 상태는 확인하지 못했어요. 기록 목록에서 확인해 주세요.'
+      : job.complete
+      ? '이전 임시 기록은 삭제했어요.'
+      : job.failed
+      ? '이전 임시 기록의 일부 자료를 지우지 못했어요. 기록 목록에서 삭제 상태를 확인해 주세요.'
+      : '이전 임시 기록은 삭제를 요청했고 진행 중이에요. 기록 목록에서 상태를 확인할 수 있어요.';
 
   /// Shows the speakers the server found in the file so the user can choose
   /// again. Choices the server's list no longer has are cleared; a lone
@@ -523,7 +564,7 @@ class RecordController extends ChangeNotifier {
       // speaker name over 100 characters, too many speakers, no messages, an
       // audio format mismatch). The same record cannot be fixed.
       if (error.code == 'INVALID_INPUT' && error.field == null) {
-        return '파일 내용을 처리하지 못했어요. 파일을 확인한 뒤 ‘새 파일로 시작’으로 다시 올려 주세요. 올리던 기록은 이때 지워져요.';
+        return '파일 내용을 처리하지 못했어요. 파일을 확인한 뒤 ‘새 파일로 시작’으로 다시 올려 주세요. 올리던 임시 기록은 새 파일로 시작하거나 이 화면을 나가면 삭제를 요청하고, 진행 상태는 기록 목록에서 볼 수 있어요.';
       }
       if (error.code == 'NOT_FOUND') {
         return '기록을 찾을 수 없어요. 이미 삭제됐을 수 있어요. 기록 목록을 확인한 뒤 새 파일로 다시 올려 주세요.';

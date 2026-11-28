@@ -96,6 +96,23 @@ class _Server {
   /// Marks the latest record as failed by the server.
   void markFailed() => _status[reservationIds.last] = 'failed';
 
+  /// The state every deletion job reports (`202` only creates the job).
+  var deletionStatus = 'completed';
+  List<String> get _remaining =>
+      deletionStatus == 'completed' ? const [] : const ['storage'];
+
+  /// Hides records being deleted from lookups (GET answers 404), as #128 does.
+  var hideDeleting = false;
+
+  /// `DELETE` answers 503 without creating a deletion job.
+  var failDelete = false;
+
+  /// Deletes [id] as another request would have: a job exists already.
+  void deletedElsewhere(String id) {
+    deletedIds.add(id);
+    _status[id] = 'deleting';
+  }
+
   /// Bodies `/uploaded` received, in order (an empty map when none was sent).
   final uploadedBodies = <Map<String, Object?>>[];
   final _target = <String, String?>{};
@@ -178,17 +195,28 @@ class _Server {
       }, 200);
     }
     if (request.url.path.startsWith('/deletion-jobs')) {
-      final jobs = [for (final id in deletedIds) _job(id)];
-      return _json(
-        request.url.path == '/deletion-jobs' ? {'items': jobs} : jobs.last,
-        200,
-      );
+      // Newest first, as the contract orders the list.
+      final jobs = [for (final id in deletedIds.reversed) _job(id)];
+      if (request.url.path == '/deletion-jobs') {
+        return _json({'items': jobs}, 200);
+      }
+      final jobId = request.url.pathSegments.last;
+      return _json(jobs.firstWhere((job) => job['id'] == jobId), 200);
     }
-    if (id == null || !_status.containsKey(id)) return _json({}, 404);
+    if (id == null ||
+        !_status.containsKey(id) ||
+        (hideDeleting &&
+            _status[id] == 'deleting' &&
+            request.method == 'GET')) {
+      return _json({}, 404);
+    }
     if (request.method == 'GET') {
       return _json(recordJson(id, status: _status[id]!), 200);
     }
     if (request.method == 'DELETE') {
+      if (failDelete) {
+        return _json(_error('DB_UNAVAILABLE', retryable: true), 503);
+      }
       deletedIds.add(id);
       _status[id] = 'deleting';
       return _json(_job(id), 202);
@@ -259,12 +287,12 @@ class _Server {
     return null;
   }
 
-  static Map<String, Object?> _job(String id) => {
+  Map<String, Object?> _job(String id) => {
     'id': 'job-$id',
     'target_id': id,
     'target_type': 'record',
-    'status': 'completed',
-    'remaining_steps': <String>[],
+    'status': deletionStatus,
+    'remaining_steps': _remaining,
   };
 
   static http.StreamedResponse _json(Object body, int status) =>
@@ -557,9 +585,32 @@ void main() {
         expect(c.attempt!.file.name, 'synthetic.txt');
         expect(c.deletions.keys, contains(first));
         expect(c.uploadNotice, contains('새 기록으로 다시 올렸어요'));
+        // Only a completed job with nothing left is a finished deletion.
+        expect(c.uploadNotice, contains('이전 임시 기록은 삭제했어요'));
         expect(auth.identity, isNotNull);
       },
     );
+
+    for (final (status, says) in [
+      ('pending', '삭제를 요청했고 진행 중'),
+      ('running', '삭제를 요청했고 진행 중'),
+      ('failed', '일부 자료를 지우지 못했어요'),
+    ]) {
+      test(
+        'a $status deletion of the replaced record is not called done',
+        () async {
+          server
+            ..puts.add(_Put.wrongSize)
+            ..deletionStatus = status;
+          final c = controller();
+          await c.send();
+          expect(c.uploadSucceeded, isTrue);
+          expect(c.uploadNotice, contains(says));
+          expect(c.uploadNotice, isNot(contains('삭제했어요')));
+          expect(c.uploadNotice, isNot(contains('지우고')));
+        },
+      );
+    }
 
     test('a file that changed since the reservation is picked again', () async {
       var size = 128;
@@ -916,6 +967,154 @@ void main() {
       await pumpEventQueue();
       // Nothing is left to delete.
       expect(server.deletedIds, isEmpty);
+    });
+  });
+
+  group('deletion of an unfinished upload', () {
+    test('a hidden record being deleted continues its deletion job', () async {
+      server
+        ..puts.add(_Put.lostAfterStore)
+        ..hideDeleting = true
+        ..deletionStatus = 'pending';
+      final attempt = upload();
+      final api = service();
+      await expectLater(api.upload(attempt, () {}), throwsA(anything));
+      server.deletedElsewhere(attempt.id);
+      server.calls.clear();
+      final job = await api.discardUpload(attempt);
+      // The lookup is 404, but that does not prove the original is gone.
+      expect(server.calls, ['GET /records/{id}', 'GET /deletion-jobs']);
+      expect(job, isNotNull);
+      expect(job!.targetId, attempt.id);
+      expect(job.complete, isFalse);
+      expect(job.remaining, ['storage']);
+    });
+
+    test('a record that never had a deletion job gives none', () async {
+      server
+        ..puts.add(_Put.lostAfterStore)
+        ..forgetAfterPut = true;
+      final attempt = upload();
+      final api = service();
+      await expectLater(api.upload(attempt, () {}), throwsA(anything));
+      expect(await api.discardUpload(attempt), isNull);
+      expect(server.deletedIds, isEmpty);
+    });
+
+    RecordController picked() {
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      c.select(file('voice.m4a'));
+      c.setConsent(true);
+      return c;
+    }
+
+    test('leaving after a refused content requests the cleanup', () async {
+      server
+        ..refuseUploaded = _error('INVALID_INPUT', retryable: false)
+        ..deletionStatus = 'pending';
+      final c = picked();
+      await c.send();
+      expect(c.uploadRetryAllowed, isFalse);
+      expect(c.uploadError, isNot(contains('지워져요')));
+      final id = c.attempt!.id;
+      c.leaveUpload();
+      await pumpEventQueue();
+      expect(server.deletedIds, [id]);
+      expect(c.attempt, isNull);
+      // The deletion card shows the request as in progress, not done.
+      expect(c.deletions[id]!.job!.complete, isFalse);
+    });
+
+    test('a failed cleanup request stays on the deletion card', () async {
+      server.refuseUploaded = _error('INVALID_INPUT', retryable: false);
+      final c = picked();
+      await c.send();
+      final id = c.attempt!.id;
+      // The deletion request fails (503), so no deletion job is made.
+      server.failDelete = true;
+      c.leaveUpload();
+      await pumpEventQueue();
+      expect(server.deletedIds, isEmpty);
+      expect(c.deletions[id]!.job, isNull);
+      expect(c.deletions[id]!.error, contains('확인하지 못했어요'));
+      // Checking again from the card asks for the deletion once more.
+      server.failDelete = false;
+      await c.deletions[id]!.execute();
+      expect(server.deletedIds, [id]);
+    });
+
+    test('leaving keeps a record that can still continue', () async {
+      // A network failure can be retried with the same record.
+      server.puts.add(_Put.lostAfterStore);
+      final c = picked();
+      await c.send();
+      expect(c.uploadRetryAllowed, isTrue);
+      c.leaveUpload();
+      await pumpEventQueue();
+      expect(server.deletedIds, isEmpty);
+      expect(c.attempt, isNotNull);
+    });
+
+    test('leaving keeps a record waiting for its speakers', () async {
+      server
+        ..checkSpeakers = true
+        ..fileSpeakers = ['엄마', '나'];
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      c.select(file('synthetic.txt'));
+      c.setConsent(true);
+      await pumpEventQueue();
+      await c.send();
+      expect(c.speakerRecovery, isTrue);
+      c.leaveUpload();
+      await pumpEventQueue();
+      // It continues from the list as '확인 필요'.
+      expect(server.deletedIds, isEmpty);
+    });
+
+    testWidgets('going back from the upload screen requests the cleanup', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 2000);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      server.refuseUploaded = _error('INVALID_INPUT', retryable: false);
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      await tester.runAsync(() async {
+        c.select(file('voice.m4a'));
+        c.setConsent(true);
+        await c.send();
+      });
+      final id = c.attempt!.id;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => RecordUploadScreen(
+                    controller: c,
+                    picker: () async => null,
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byType(RecordUploadScreen), findsOneWidget);
+      await tester.state<NavigatorState>(find.byType(Navigator)).maybePop();
+      await tester.pumpAndSettle();
+      expect(find.byType(RecordUploadScreen), findsNothing);
+      await tester.runAsync(pumpEventQueue);
+      expect(server.deletedIds, [id]);
+      expect(tester.takeException(), isNull);
     });
   });
 
