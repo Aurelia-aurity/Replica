@@ -324,14 +324,25 @@ class RecordController extends ChangeNotifier {
       // The server would refuse a text it cannot read, so it is not sent:
       // the reservation would be left behind for nothing.
       analysis = null;
-      analysisError = failure is TextNotUtf8
-          ? 'UTF-8로 저장된 텍스트 파일만 올릴 수 있어요. 파일을 UTF-8로 다시 저장한 뒤 선택해 주세요.'
-          : '파일을 읽지 못했어요. 파일을 다시 선택해 주세요.';
+      analysisError = switch (failure) {
+        TextNotUtf8() =>
+          'UTF-8로 저장된 텍스트 파일만 올릴 수 있어요. 파일을 UTF-8로 다시 저장한 뒤 선택해 주세요.',
+        TextRefused(reason: TextRefusal.blank) =>
+          '내용이 없는 파일은 올릴 수 없어요. 다른 파일을 골라 주세요.',
+        TextRefused(reason: TextRefusal.nameTooLong) =>
+          '이름이 $maxSpeakerName자를 넘는 화자가 있는 대화는 올릴 수 없어요. 다른 파일을 골라 주세요.',
+        TextRefused(reason: TextRefusal.tooManySpeakers) =>
+          '화자가 ${formatCount(maxSpeakers)}명을 넘는 대화는 올릴 수 없어요. 다른 파일을 골라 주세요.',
+        TextRefused(reason: TextRefusal.noMessages) =>
+          '카카오톡 대화 파일이지만 대화 내용이 없어요. 다른 파일을 골라 주세요.',
+        _ => '파일을 읽지 못했어요. 파일을 다시 선택해 주세요.',
+      };
     }
     _changed();
   }
 
-  /// The picked text could not be read as UTF-8 (or at all).
+  /// The picked text cannot be uploaded: not UTF-8, unreadable, or content
+  /// the server would refuse (see [TextRefusal]).
   bool get textUnreadable => analysisError != null;
 
   bool get needsSpeakers => analysis?.needsSpeakerSelection ?? false;
