@@ -376,7 +376,7 @@ class UserDatabase:
             "object_path": self._user_id + "/" + rid + "/original",
             "consent_at": _time(consent_at, not_future=True, tolerance=CONSENT_CLOCK_TOLERANCE), "consent_version": _text(consent_version, max_length=100),
             "consent_scopes": ["personalization"], "status": "uploading"}
-        # 카카오톡 화자 선택값. 원격 records에는 provider_speaker 컬럼이 아직 없어(DB 담당 확정 전) 값이 있을 때만 보낸다.
+        # 카카오톡 화자 선택값. `provider_speaker` 컬럼은 #124(병합됨)로 생겼다. 기존 호출과 같게 값이 있을 때만 보낸다.
         if target_speaker is not None:
             payload["target_speaker"] = _text(target_speaker, max_length=100)
         if provider_speaker is not None:

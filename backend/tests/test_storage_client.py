@@ -2,11 +2,13 @@
 
 import asyncio
 import base64
+import http.client
 import json
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 
-from app.clients.storage import BUCKET, SupabaseStorage, StorageUnavailable, _token_expiry
+from app.clients.storage import BUCKET, ObjectExists, SupabaseStorage, StorageUnavailable, _token_expiry
 from app.db import Settings
 
 SETTINGS = Settings("https://example.supabase.co", "sb_publishable_fake", "sb_secret_fake")
@@ -37,6 +39,32 @@ def run(coro):
     return asyncio.run(coro)
 
 
+class _Response:
+    """`urllib`의 응답 흉내. `read(n)`은 `http.client`처럼 연결이 끊겨도 오류 없이 짧게 돌려줄 수 있다."""
+
+    def __init__(self, code, data, declared=None, error=None):
+        self.code, self.data, self.error = code, data, error
+        self.headers = {} if declared is None else {"Content-Length": str(declared)}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, n=None):
+        if self.error is not None:
+            raise self.error
+        return self.data if n is None else self.data[:n]
+
+
+def _call_with(response, *, truncate=False, max_bytes=100):
+    opener = mock.Mock()
+    opener.open.return_value = response
+    with mock.patch("app.clients.storage.build_opener", return_value=opener):
+        return SupabaseStorage(SETTINGS)._call("GET", "/x", max_bytes=max_bytes, truncate=truncate)
+
+
 class StorageClientTests(unittest.TestCase):
     def test_signed_upload_url_is_built_from_the_relative_path_and_token_expiry(self):
         exp = 1_900_000_000
@@ -65,6 +93,53 @@ class StorageClientTests(unittest.TestCase):
         for status, payload in ((200, {"size": "42"}), (200, {"size": -1}), (200, {}), (500, {"size": 1}), (200, b"x")):
             with self.subTest(payload=payload), self.assertRaises(StorageUnavailable):
                 run(Recorder(status, payload).object_size(PATH))
+
+    def test_only_a_clear_not_found_400_means_the_original_is_missing(self):
+        missing = (
+            {"statusCode": "404", "error": "not_found", "message": "Object not found"},
+            {"error": "NoSuchKey", "message": "The specified key does not exist."},
+            {"code": "NoSuchKey"},
+        )
+        for payload in missing:
+            with self.subTest(payload=payload):
+                self.assertIsNone(run(Recorder(400, payload).object_size(PATH)))
+        # 원본이 없다는 뜻이 아닌 400은 '없음'이 아니라 저장소 문제다(앱에는 503). 메시지 문구만으로는 없음으로 보지 않는다.
+        for payload in ({"statusCode": "400", "error": "InvalidRequest", "message": "bad"}, {"error": "Forbidden"},
+                        {"error": "InvalidRequest", "message": "Bucket not found"}, {"message": "Object not found"},
+                        b"not json", [], {}):
+            with self.subTest(payload=payload), self.assertRaises(StorageUnavailable):
+                run(Recorder(400, payload).object_size(PATH))
+
+    def test_a_signed_upload_for_an_existing_object_is_object_exists_not_unavailable(self):
+        for payload in ({"statusCode": "400", "error": "KeyAlreadyExists", "message": "The resource already exists"},
+                        {"error": "Duplicate"}, {"statusCode": "409", "error": "Conflict"}, {"code": "KeyAlreadyExists"}):
+            with self.subTest(payload=payload), self.assertRaises(ObjectExists):
+                run(Recorder(400, payload).create_upload(PATH, mime_type="text/plain"))
+        # 다른 400은 저장소 문제다.
+        for payload in ({"error": "InvalidRequest"}, {}, b"not json"):
+            with self.subTest(payload=payload), self.assertRaises(StorageUnavailable):
+                run(Recorder(400, payload).create_upload(PATH, mime_type="text/plain"))
+
+    def test_a_body_that_ends_early_or_breaks_while_reading_is_unavailable(self):
+        self.assertEqual(_call_with(_Response(200, b"abcdefghij", declared=10)), (200, b"abcdefghij"))
+        # 선언한 길이보다 짧게 끝났다(연결이 끊김).
+        with self.assertRaises(StorageUnavailable):
+            _call_with(_Response(200, b"abc", declared=10))
+        # 읽는 도중 HTTP 읽기 오류.
+        with self.assertRaises(StorageUnavailable):
+            _call_with(_Response(200, b"", declared=10, error=http.client.IncompleteRead(b"abc", 7)))
+        with self.assertRaises(StorageUnavailable):
+            _call_with(_Response(200, b"", error=http.client.BadStatusLine("x")))
+        # 길이 헤더가 없으면(chunked 등) 길이 검사는 건너뛴다.
+        self.assertEqual(_call_with(_Response(200, b"abc")), (200, b"abc"))
+
+    def test_a_range_read_that_ends_early_is_unavailable_but_a_short_file_is_fine(self):
+        self.assertEqual(_call_with(_Response(206, b"RIFF1234WAVE", declared=12), truncate=True, max_bytes=16),
+                         (206, b"RIFF1234WAVE"))  # 파일이 16바이트보다 짧아 선언한 길이가 12다
+        with self.assertRaises(StorageUnavailable):
+            _call_with(_Response(206, b"RIFF", declared=16), truncate=True, max_bytes=16)  # 16바이트를 약속했는데 4바이트
+        self.assertEqual(_call_with(_Response(200, b"0123456789ABCDEF", declared=1000), truncate=True, max_bytes=16),
+                         (200, b"0123456789ABCDEF"))  # Range를 무시한 전체 응답은 앞 16바이트만 읽는다
 
     def test_read_object_is_bounded_and_needs_200(self):
         self.assertEqual(run(Recorder(200, b"abc").read_object(PATH, max_bytes=3)), b"abc")

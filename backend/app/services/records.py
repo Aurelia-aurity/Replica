@@ -9,13 +9,14 @@ import logging
 from datetime import datetime, timezone
 
 from app import db
-from app.clients.storage import SignedUpload, StorageClient, StorageUnavailable
+from app.clients.storage import ObjectExists, SignedUpload, StorageClient, StorageUnavailable
 from app.core.config import get_settings
 from app.core.errors import CONFLICT_MESSAGE, INVALID_INPUT_MESSAGE, AppError
 from app.db.repository import CONSENT_CLOCK_TOLERANCE, RECORD_MIME_TYPES
 from app.schemas.record import RecordCreate, UploadedBody
 from app.services.audio_signature import HEAD_BYTES, signature_matches
-from app.services.kakao import MAX_SPEAKER_NAME, NoChatMessages, SpeakerNameTooLong, TooManySpeakers, analyze_text
+from app.services.kakao import (
+    MAX_SPEAKER_NAME, BlankText, NoChatMessages, SpeakerNameTooLong, TooManySpeakers, analyze_text)
 
 logger = logging.getLogger(__name__)
 
@@ -138,9 +139,12 @@ def _speaker_choice_conflicts(record: dict, body: UploadedBody | None) -> bool:
     return False
 
 
-async def _issue_upload(storage: StorageClient, row: dict) -> SignedUpload:
+async def _issue_upload(storage: StorageClient, row: dict) -> SignedUpload | None:
     try:
         return await storage.create_upload(row["object_path"], mime_type=row["mime_type"])
+    except ObjectExists:
+        # 원본이 없다고 확인한 직후 이전 전송이 끝난 경우다. 원본은 덮어쓸 수 없으므로 서명 없이 `upload: null`로 알린다.
+        return None
     except StorageUnavailable:
         raise _storage_down() from None
 
@@ -247,7 +251,10 @@ async def mark_uploaded(user_db: db.UserDatabase, storage: StorageClient, record
             data = await storage.read_object(path, max_bytes=size)
         except StorageUnavailable:
             raise _storage_down() from None
-        if b"\x00" in data or data.isspace():
+        if len(data) != size:
+            # 객체 정보의 크기와 실제로 읽은 길이가 다르면 응답이 중간에 끊긴 것이다. 내용을 판정하기 전에 재시도하게 한다.
+            raise _storage_down()
+        if b"\x00" in data:
             raise _invalid(None, "파일 내용을 읽을 수 없어요. 다른 파일을 올려 주세요.")
         try:
             # 최대 25MiB를 줄 단위로 훑으므로 이벤트 루프를 막지 않게 스레드에서 돌린다. UTF-8로 읽히지 않으면
@@ -256,6 +263,9 @@ async def mark_uploaded(user_db: db.UserDatabase, storage: StorageClient, record
         except (UnicodeDecodeError, TooManySpeakers):
             # UTF-8이 아니거나, 서로 다른 화자가 너무 많아(대화 내보내기가 아님) 읽을 수 없는 파일이다.
             raise _invalid(None, "파일 내용을 읽을 수 없어요. 다른 파일을 올려 주세요.") from None
+        except BlankText:
+            # BOM이나 유니코드 공백뿐인 파일도 비어 있는 파일이다. `uploaded`로 넘기지 않는다.
+            raise _invalid(None, "파일에 내용이 없어요. 다른 파일을 올려 주세요.") from None
         except NoChatMessages:
             raise _invalid(None, "대화 내용을 찾을 수 없어요. 파일을 확인해 주세요.") from None
         except SpeakerNameTooLong:
@@ -275,6 +285,8 @@ async def mark_uploaded(user_db: db.UserDatabase, storage: StorageClient, record
             head = await storage.read_head(path, size=HEAD_BYTES)
         except StorageUnavailable:
             raise _storage_down() from None
+        if len(head) != min(size, HEAD_BYTES):
+            raise _storage_down()  # 앞부분 읽기가 중간에 끊겼다
         if not signature_matches(record["mime_type"], head):
             raise _invalid(None, "음성 파일 내용이 선택한 형식과 맞지 않아요. 다른 파일을 올려 주세요.")
 
@@ -288,8 +300,9 @@ async def mark_uploaded(user_db: db.UserDatabase, storage: StorageClient, record
         # 같은 호출이 동시에 와서 다른 요청이 먼저 처리했다면(응답 유실 뒤 재호출 등) 현재 기록을 돌려준다.
         current = await user_db.get_record(record_id)
         if current.get("status") in _PROCESSED:
-            # 다른 요청이 다른 화자로 먼저 확정했다면 그 결과를 성공 재시도로 돌려주지 않는다.
-            if _speaker_choice_conflicts(current, body):
+            # 이 요청은 위에서 검증한 최종 화자 쌍(생략한 키는 예약값)으로 저장하려 했다. 그 사이 다른 요청이 다른 쌍으로
+            # 먼저 확정했다면, 본문에 그 키가 없었어도 그 결과를 성공 재시도로 돌려주지 않는다. 같은 쌍이면 200이다.
+            if (current.get("target_speaker"), current.get("provider_speaker")) != (target, provider):
                 raise AppError(409, "CONFLICT", CONFLICT_MESSAGE, retryable=False) from None
             return current
         raise

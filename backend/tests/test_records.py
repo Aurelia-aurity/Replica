@@ -621,6 +621,124 @@ def test_repeating_uploaded_with_a_different_speaker_choice_is_409_and_keeps_the
     assert fake_db.upload_updates == []  # 모순 요청은 아무것도 쓰지 않는다
 
 
+def _competitor_confirms(fake_db, record_id, **pair):
+    """검증을 마친 이쪽 요청이 저장하기 직전에, 다른 요청이 먼저 `pair`로 확정해 두는 상황을 만든다."""
+    original = fake_db.update_record_upload
+
+    async def competitor_first(rid, **kwargs):
+        row = fake_db.records[record_id]
+        row.update(status="uploaded", **pair)
+        fake_db._touch(row)
+        return await original(rid, **kwargs)  # 이쪽은 상태가 바뀌어 충돌
+
+    fake_db.update_record_upload = competitor_first
+
+
+def test_a_conflict_after_validating_a_reserved_pair_is_409_when_the_other_request_confirmed_another_pair(
+        client, fake_db, storage, persona):
+    """본문에 `target_speaker`만 보냈어도 검증한 최종 쌍은 엄마/나다. 경쟁 요청이 엄마/다른사람으로 확정했다면 409(PM 검토)."""
+    record_id = reserved(client, persona, size_bytes=len(KAKAO), target_speaker="엄마", provider_speaker="나")
+    put_file(storage, fake_db, record_id, KAKAO)
+    _competitor_confirms(fake_db, record_id, provider_speaker="다른사람")
+    res = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "엄마"})
+    assert res.status_code == 409 and error(res)["code"] == "CONFLICT"
+    stored = fake_db.records[record_id]
+    assert (stored["status"], stored["target_speaker"], stored["provider_speaker"]) == ("uploaded", "엄마", "다른사람")
+
+
+def test_a_conflict_without_a_body_is_409_when_the_other_request_confirmed_another_pair(
+        client, fake_db, storage, persona):
+    record_id = reserved(client, persona, size_bytes=len(KAKAO), target_speaker="엄마", provider_speaker="나")
+    put_file(storage, fake_db, record_id, KAKAO)
+    _competitor_confirms(fake_db, record_id, provider_speaker="다른사람")
+    res = client.post(f"/records/{record_id}/uploaded")  # 예약값 엄마/나를 검증했다
+    assert res.status_code == 409 and error(res)["code"] == "CONFLICT"
+
+
+@pytest.mark.parametrize("payload", [None, {"target_speaker": "엄마"}, {"target_speaker": "엄마", "provider_speaker": "나"}])
+def test_a_conflict_is_still_200_when_the_other_request_confirmed_the_same_pair(
+        client, fake_db, storage, persona, payload):
+    record_id = reserved(client, persona, size_bytes=len(KAKAO), target_speaker="엄마", provider_speaker="나")
+    put_file(storage, fake_db, record_id, KAKAO)
+    _competitor_confirms(fake_db, record_id, target_speaker="엄마", provider_speaker="나")
+    res = client.post(f"/records/{record_id}/uploaded") if payload is None else client.post(
+        f"/records/{record_id}/uploaded", json=payload)
+    assert res.status_code == 200 and (res.json()["target_speaker"], res.json()["provider_speaker"]) == ("엄마", "나")
+
+
+@pytest.mark.parametrize("label, data", [
+    ("BOM만", b"\xef\xbb\xbf"),
+    ("BOM과 공백", b"\xef\xbb\xbf   \n"),
+    ("U+3000 공백", "\u3000\u3000".encode()),
+    ("U+00A0 공백", "\u00a0".encode()),
+])
+def test_text_that_is_blank_after_decoding_is_422_and_stays_uploading(client, fake_db, storage, persona, label, data):
+    record_id = reserved(client, persona, size_bytes=len(data))
+    put_file(storage, fake_db, record_id, data)
+    res = client.post(f"/records/{record_id}/uploaded")
+    assert res.status_code == 422 and error(res)["code"] == "INVALID_INPUT" and error(res)["field"] is None
+    assert fake_db.records[record_id]["status"] == "uploading"
+
+
+def test_a_bom_followed_by_real_text_is_still_accepted(client, fake_db, storage, persona):
+    data = b"\xef\xbb\xbf" + PLAIN
+    record_id = reserved(client, persona, size_bytes=len(data))
+    put_file(storage, fake_db, record_id, data)
+    assert client.post(f"/records/{record_id}/uploaded").status_code == 200
+
+
+def _path(fake_db, record_id) -> str:
+    return fake_db.records[record_id]["object_path"]
+
+
+def test_a_text_read_that_ends_early_is_503_and_stays_uploading_not_422(client, fake_db, storage, persona):
+    """객체 정보의 크기는 맞는데 본문이 0바이트에서 끊겼다. 빈 텍스트(422)가 아니라 재시도할 503이다(PM 검토)."""
+    record_id = reserved(client, persona, size_bytes=len(PLAIN))
+    put_file(storage, fake_db, record_id, PLAIN)
+    storage.short_reads[_path(fake_db, record_id)] = 0
+    res = client.post(f"/records/{record_id}/uploaded")
+    assert res.status_code == 503 and error(res)["code"] == "DB_UNAVAILABLE" and error(res)["retryable"] is True
+    assert fake_db.records[record_id]["status"] == "uploading"
+    storage.short_reads.clear()  # 같은 호출을 다시 하면 복구된다
+    assert client.post(f"/records/{record_id}/uploaded").status_code == 200
+
+
+def test_a_kakao_read_cut_after_the_first_line_is_503_not_a_plain_text_200(client, fake_db, storage, persona):
+    record_id = reserved(client, persona, size_bytes=len(KAKAO))
+    put_file(storage, fake_db, record_id, KAKAO)
+    first_line = KAKAO.split(b"\n")[0] + b"\n"
+    storage.short_reads[_path(fake_db, record_id)] = len(first_line)
+    res = client.post(f"/records/{record_id}/uploaded")
+    assert res.status_code == 503 and error(res)["code"] == "DB_UNAVAILABLE"
+    assert fake_db.records[record_id]["status"] == "uploading"
+
+
+def test_an_audio_head_read_that_ends_early_is_503_not_a_signature_422(client, fake_db, storage, persona):
+    wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
+    record_id = reserved(client, persona, kind="audio", mime_type="audio/wav", size_bytes=len(wav))
+    put_file(storage, fake_db, record_id, wav)
+    storage.short_reads[_path(fake_db, record_id)] = 4
+    res = client.post(f"/records/{record_id}/uploaded")
+    assert res.status_code == 503 and error(res)["code"] == "DB_UNAVAILABLE"
+    assert fake_db.records[record_id]["status"] == "uploading"
+
+
+def test_a_signed_url_race_after_the_original_check_converges_on_upload_null(client, fake_db, storage, persona):
+    """원본 없음을 확인한 직후 이전 전송이 끝나 서명 발급이 중복 객체로 거절돼도 같은 호출에서 200 `upload: null`이다."""
+    record_id = reserved(client, persona, size_bytes=len(PLAIN), record_id=new_id())
+    consent = fake_db.records[record_id]["consent_at"]
+    original = storage.create_upload
+
+    async def previous_put_finishes_first(object_path, *, mime_type):
+        storage.files[object_path] = PLAIN  # 이전 PUT이 그사이 끝났다
+        return await original(object_path, mime_type=mime_type)  # 이미 있어 ObjectExists
+
+    storage.create_upload = previous_put_finishes_first
+    res = reserve(client, persona, record_id=record_id, size_bytes=len(PLAIN), consent_at=consent)
+    assert res.status_code == 200 and res.json()["upload"] is None
+    assert client.post(f"/records/{record_id}/uploaded").status_code == 200  # 이어서 완료된다
+
+
 def test_a_conflict_that_is_not_a_finished_record_stays_409(client, fake_db, storage, persona):
     record_id = reserved(client, persona, size_bytes=len(PLAIN))
     put_file(storage, fake_db, record_id, PLAIN)
