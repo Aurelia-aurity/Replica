@@ -1161,9 +1161,9 @@ AI 서버의 요청·응답·오류 규격 원본은 `contracts/baseline`(PR #29
 
 #### ① AI가 보내는 오류와 백엔드 처리
 
-| AI가 주는 HTTP | AI `error.code` | AI `error.message` (계약 예제) | AI의 발생 조건 | 백엔드 처리 | DB 기록 `error_code` (안) |
+| AI가 주는 HTTP | AI `error.code` | AI `error.message` (계약 예제) | AI의 발생 조건 | 백엔드 처리 | DB 기록 `error_code` (안. 저장에 성공한 경우) |
 |---|---|---|---|---|---|
-| 400 | `INVALID_REQUEST` | `요청 형식이 올바르지 않습니다.` | JSON 파싱, 필수 필드, 형태·타입·UUID·범위·공백·미정의 필드 오류 | 백엔드의 요청 생성 오류로 보고 로그만 남김. 자동 재시도 없음 | `llm_invalid_request` |
+| 400 | `INVALID_REQUEST` | `요청 형식이 올바르지 않습니다.` | JSON 파싱, 필수 필드, 형태·타입·UUID·범위·공백·미정의 필드 오류 | 백엔드의 요청 생성 오류로 보고 경고를 남기며 실패 기록을 시도함. 자동 재시도 없음 | `llm_invalid_request` |
 | 401 | `SERVICE_UNAUTHENTICATED` | `서비스 인증이 필요합니다.` | 서비스 인증 실패 (본문 파싱 전에 판정) | 서버 설정·토큰 문제로 보고 경보. 앱에는 연결 오류로 안내 | `llm_service_auth` |
 | 403 | `SERVICE_FORBIDDEN` | `서비스 호출 권한이 없습니다.` | 인증된 서비스 호출자에게 권한이 없음 | 위와 같음 | `llm_service_auth` |
 | 413 | `PAYLOAD_TOO_LARGE` | `요청 크기가 한도를 초과했습니다.` | 원시 본문 256 KiB, 질문·이력 텍스트 16000자, 이력 20쌍 중 하나 초과 | 앱 질문 2000자·이력 20쌍 이내라도 UTF-8 JSON 본문이 256 KiB를 초과할 수 있음. 백엔드는 문자열별 한도와 직렬화한 본문 바이트 수를 별도로 검사하고, 한도를 넘는 본문은 전송하지 않음. 개수·글자 수 제한만으로 413을 배제하지 않으며 질문 원문·출력 예산은 임의로 줄이지 않음 | `llm_payload_too_large` |
@@ -1191,12 +1191,12 @@ AI 서버의 요청·응답·오류 규격 원본은 `contracts/baseline`(PR #29
 
 ### AI 오류 본문이 없거나 응답이 이상한 경우
 
-| 상황 (AI 오류 본문이 없는 경우) | 백엔드 처리 | 앱에 보내는 HTTP | 앱 `code` | 앱 `message` | `retryable` | DB 기록 `error_code` (안) |
+| 상황 (AI 오류 본문이 없는 경우) | 백엔드 처리 | 앱에 보내는 HTTP | 앱 `code` | 앱 `message` | `retryable` | DB 기록 `error_code` (안. 저장에 성공한 경우) |
 |---|---|---|---|---|---|---|
 | 백엔드의 전체 대기 만료, 연결된 뒤의 끊김·읽기 오류 등 `ConnectError`를 제외한 전송 오류 (결과 **UNKNOWN**) | AI 504를 만들어 귀속하지 않음. 자동 재시도·재전송 없음. 답변을 저장하지 않음. AI가 계산을 이어가고 있을 수 있어 직후 요청이 429를 받을 수 있음 | 504 | `AI_TIMEOUT` | `답변을 만드는 데 시간이 오래 걸리고 있어요. 잠시 후 다시 시도해 주세요.` | true | `llm_timeout` |
-| AI 서버에 연결 불가 (연결 거부·DNS 실패) | 전송 실패로 기록, 자동 재시도 없음 | 503 | `AI_UNAVAILABLE` | `AI 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.` | true | `llm_unreachable` |
+| AI 서버에 연결 불가 (연결 거부·DNS 실패) | 전송 실패 기록을 시도함, 자동 재시도 없음 | 503 | `AI_UNAVAILABLE` | `AI 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.` | true | `llm_unreachable` |
 | 응답의 `request_id`가 요청과 다름, 또는 허용되지 않은 `null` | 프로토콜 실패, 결과 UNKNOWN. 정상 답변·AI 오류로 저장하지 않음, 자동 재시도 없음 | 502 | `AI_FAILED` | `답변을 만들지 못했어요. 잠시 후 다시 시도해 주세요.` | true | `llm_protocol_error` |
 | 응답이 스키마에 맞지 않음 (필드 누락, `finish_reason` 값 오류, `ai_generated`가 `true`가 아님, `context` 합 불일치, 답변이 빈 값) | 응답 폐기 | 502 | `AI_FAILED` | `답변을 만들지 못했어요. 잠시 후 다시 시도해 주세요.` | true | `llm_protocol_error` |
 | `finish_reason: length` (답변이 길이 한도로 잘림) | **오류가 아님.** 200으로 처리하고 그대로 보존 | 200 | - | 앱에 `finish_reason: "length"` 전달 (잘림 표시 여부는 앱 담당과 결정) | - | - |
 
-모든 AI 오류는 해당 턴의 LLM 단계 실패로 DB에 기록합니다 (`finish_chat_stage(ok=false, error_code=…)`). 오류 메시지에는 AI 내부 정보, 질문, 이력, 답변을 담지 않습니다.
+모든 AI 오류는 해당 턴의 LLM 단계 실패로 DB에 기록을 시도합니다(`finish_chat_stage(ok=false, error_code=…)`). 기록은 최선 노력입니다. 백엔드는 실패 쓰기를 먼저 기다리지만 `DatabaseError`로 저장에 실패하거나 다른 시도가 이미 이어받았으면 경고만 남기고 원래 앱 오류를 그대로 돌려주므로, 앱 오류 응답이 저장 성공의 증거는 아닙니다(위 두 표의 DB 코드 열은 저장에 성공한 경우에 남는 진단 코드입니다). 오류 메시지에는 AI 내부 정보, 질문, 이력, 답변을 담지 않습니다.
