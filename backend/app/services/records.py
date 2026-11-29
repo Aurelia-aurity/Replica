@@ -9,7 +9,7 @@ import logging
 from datetime import datetime, timezone
 
 from app import db
-from app.clients.storage import SignedUpload, StorageClient, StorageUnavailable
+from app.clients.storage import ObjectExists, SignedUpload, StorageClient, StorageUnavailable
 from app.core.config import get_settings
 from app.core.errors import CONFLICT_MESSAGE, INVALID_INPUT_MESSAGE, AppError
 from app.db.repository import RECORD_MIME_TYPES
@@ -139,9 +139,12 @@ def _speaker_choice_conflicts(record: dict, body: UploadedBody | None) -> bool:
     return False
 
 
-async def _issue_upload(storage: StorageClient, row: dict) -> SignedUpload:
+async def _issue_upload(storage: StorageClient, row: dict) -> SignedUpload | None:
     try:
         return await storage.create_upload(row["object_path"], mime_type=row["mime_type"])
+    except ObjectExists:
+        # 원본이 없다고 확인한 직후 이전 전송이 끝난 경우다. 원본은 덮어쓸 수 없으므로 서명 없이 `upload: null`로 알린다.
+        return None
     except StorageUnavailable:
         raise _storage_down() from None
 
@@ -247,6 +250,9 @@ async def mark_uploaded(user_db: db.UserDatabase, storage: StorageClient, record
             data = await storage.read_object(path, max_bytes=size)
         except StorageUnavailable:
             raise _storage_down() from None
+        if len(data) != size:
+            # 객체 정보의 크기와 실제로 읽은 길이가 다르면 응답이 중간에 끊긴 것이다. 내용을 판정하기 전에 재시도하게 한다.
+            raise _storage_down()
         if b"\x00" in data:
             raise _invalid(None, "파일 내용을 읽을 수 없어요. 다른 파일을 올려 주세요.")
         try:
@@ -278,6 +284,8 @@ async def mark_uploaded(user_db: db.UserDatabase, storage: StorageClient, record
             head = await storage.read_head(path, size=HEAD_BYTES)
         except StorageUnavailable:
             raise _storage_down() from None
+        if len(head) != min(size, HEAD_BYTES):
+            raise _storage_down()  # 앞부분 읽기가 중간에 끊겼다
         if not signature_matches(record["mime_type"], head):
             raise _invalid(None, "음성 파일 내용이 선택한 형식과 맞지 않아요. 다른 파일을 올려 주세요.")
 

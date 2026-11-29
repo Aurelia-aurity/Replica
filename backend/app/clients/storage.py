@@ -10,6 +10,7 @@
 
 import asyncio
 import base64
+import http.client
 import json
 import socket
 from dataclasses import dataclass
@@ -28,6 +29,10 @@ DEFAULT_UPLOAD_TTL = timedelta(hours=2)
 
 class StorageUnavailable(Exception):
     """Storage에 연결하지 못했거나 예상하지 못한 응답을 받았다. 원인 상세는 담지 않는다."""
+
+
+class ObjectExists(Exception):
+    """서명 업로드 주소를 만들려는 객체가 이미 있다(Storage의 400 KeyAlreadyExists). 원본은 덮어쓸 수 없다."""
 
 
 @dataclass(frozen=True)
@@ -49,6 +54,10 @@ class StorageClient(Protocol):
         """파일 앞쪽 `size`바이트(파일이 더 짧으면 전부)."""
 
 
+_NOT_FOUND_SIGNALS = ("not_found", "nosuchkey")
+_EXISTS_SIGNALS = ("keyalreadyexists", "duplicate", "already_exists")
+
+
 def _object_missing(status: int, raw: bytes) -> bool:
     """정보 조회 응답이 '원본 없음'인지. Storage는 없는 객체를 HTTP 404, 또는 바깥 HTTP 400에 본문 `not_found`·`NoSuchKey`
     (`statusCode` 404)로 알린다. 그 밖의 400(`InvalidRequest` 등)은 원본이 없다는 뜻이 아니므로 없는 것으로 보지 않는다."""
@@ -62,9 +71,25 @@ def _object_missing(status: int, raw: bytes) -> bool:
         return False
     if not isinstance(body, dict):
         return False
+    # 구조화된 신호만 본다. 메시지 문구(`Bucket not found` 등)는 원본이 없다는 뜻이 아닐 수 있어 쓰지 않는다.
     error = str(body.get("error", "")).lower()
-    message = str(body.get("message", "")).lower()
-    return str(body.get("statusCode", "")) == "404" or error in ("not_found", "nosuchkey") or "not found" in message
+    code = str(body.get("code", "")).lower()
+    return str(body.get("statusCode", "")) == "404" or error in _NOT_FOUND_SIGNALS or code in _NOT_FOUND_SIGNALS
+
+
+def _object_exists(status: int, raw: bytes) -> bool:
+    """서명 업로드 주소 발급 응답이 '객체가 이미 있음'인지(바깥 HTTP 400, 본문 `KeyAlreadyExists`·`Duplicate`, #120 실측)."""
+    if status not in (400, 409):
+        return False
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    error = str(body.get("error", "")).lower()
+    code = str(body.get("code", "")).lower()
+    return (str(body.get("statusCode", "")) == "409" or error in _EXISTS_SIGNALS or code in _EXISTS_SIGNALS)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -112,12 +137,20 @@ class SupabaseStorage:
                 response = error
             with response:
                 if truncate:
-                    return response.code, response.read(max_bytes)
-                raw = response.read(max_bytes + 1)
-                if len(raw) > max_bytes:
-                    raise StorageUnavailable()
+                    raw = response.read(max_bytes)
+                else:
+                    raw = response.read(max_bytes + 1)
+                    if len(raw) > max_bytes:
+                        raise StorageUnavailable()
+                # 본문이 중간에 끊겼는지 본다. `http.client`는 `read(n)`이 연결이 끊겨 짧게 끝나도 오류를 내지 않는다.
+                declared = response.headers.get("Content-Length") if response.headers is not None else None
+                if declared is not None and declared.isdigit():
+                    expected = min(int(declared), max_bytes) if truncate else int(declared)
+                    if len(raw) != expected:
+                        raise StorageUnavailable()
                 return response.code, raw
-        except (URLError, OSError, socket.timeout):
+        except (URLError, OSError, socket.timeout, http.client.HTTPException):
+            # `IncompleteRead`·`BadStatusLine` 같은 HTTP 읽기 오류도 저장소 장애로 본다(전역 500이 되지 않게).
             raise StorageUnavailable() from None
 
     async def create_upload(self, object_path: str, *, mime_type: str) -> SignedUpload:
@@ -125,6 +158,8 @@ class SupabaseStorage:
         status, raw = await asyncio.to_thread(
             self._call, "POST", path, max_bytes=65536, body=b"{}",
             extra={"Content-Type": "application/json"})
+        if _object_exists(status, raw):
+            raise ObjectExists()
         try:
             data = json.loads(raw)
             signed, token = data["url"], data["token"]

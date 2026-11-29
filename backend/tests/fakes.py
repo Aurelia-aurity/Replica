@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from app import db
 from app.clients.llm import LLMResult
-from app.clients.storage import SignedUpload, StorageUnavailable
+from app.clients.storage import ObjectExists, SignedUpload, StorageUnavailable
 from app.core.errors import AppError
 
 STAGE_FIELDS = {
@@ -393,6 +393,7 @@ class FakeStorage:
         self.files: dict[str, bytes] = {}
         self.upload_calls: list[tuple[str, str]] = []  # (object_path, mime_type)
         self.down = False  # True이면 모든 호출이 연결 실패
+        self.short_reads: dict[str, int] = {}  # 경로 -> 읽기가 이 길이에서 끊긴 것처럼 짧게 돌려준다(Storage 응답 절단)
 
     def _check(self) -> None:
         if self.down:
@@ -401,7 +402,7 @@ class FakeStorage:
     async def create_upload(self, object_path, *, mime_type):
         self._check()
         if object_path in self.files:  # Storage는 이미 있는 객체의 서명 주소 발급을 400 KeyAlreadyExists로 거절한다(#120 실측)
-            raise StorageUnavailable()
+            raise ObjectExists()
         self.upload_calls.append((object_path, mime_type))
         return SignedUpload(url=f"https://storage.test/sign/{object_path}?token=t{len(self.upload_calls)}",
                             headers={"Content-Type": mime_type},
@@ -417,8 +418,9 @@ class FakeStorage:
         data = self.files[object_path]
         if len(data) > max_bytes:
             raise StorageUnavailable()
-        return data
+        return data[: self.short_reads[object_path]] if object_path in self.short_reads else data
 
     async def read_head(self, object_path, *, size):
         self._check()
-        return self.files[object_path][:size]
+        head = self.files[object_path][:size]
+        return head[: self.short_reads[object_path]] if object_path in self.short_reads else head
