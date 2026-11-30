@@ -18,6 +18,37 @@ enum ReviewProfileState {
   failed,
 }
 
+/// Whitespace as the server's Python `str.strip()` sees it. Dart's `trim()`
+/// differs slightly (it also removes U+FEFF and keeps U+001C–U+001F).
+const _serverWhitespace = {
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, //
+  0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+  0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+};
+
+/// Removes leading and trailing whitespace as the server does, for speaker
+/// names read from a file and compared with the stored ones.
+String stripLikeServer(String text) {
+  final runes = text.runes.toList();
+  var start = 0, end = runes.length;
+  while (start < end && _serverWhitespace.contains(runes[start])) {
+    start++;
+  }
+  while (end > start && _serverWhitespace.contains(runes[end - 1])) {
+    end--;
+  }
+  return String.fromCharCodes(runes.sublist(start, end));
+}
+
+/// Whether [text] has nothing but whitespace, as the server sees it.
+bool isBlankLikeServer(String text) =>
+    text.runes.every(_serverWhitespace.contains);
+
+/// Whether two speaker names (or two missing ones) are the same for the
+/// server.
+bool sameSpeakerName(String? a, String? b) =>
+    a == null || b == null ? a == b : stripLikeServer(a) == stripLikeServer(b);
+
 /// The speaker pair stored on a record (`target_speaker`, `provider_speaker`).
 class StoredSpeakers {
   const StoredSpeakers({this.target, this.provider});
@@ -25,11 +56,10 @@ class StoredSpeakers {
   final String? provider;
 
   /// Whether [target] and [provider] are the stored pair, comparing names
-  /// after trimming as the server does.
+  /// after removing surrounding whitespace as the server does.
   bool matches(String? target, String? provider) =>
-      _same(this.target, target) && _same(this.provider, provider);
-
-  static bool _same(String? a, String? b) => a?.trim() == b?.trim();
+      sameSpeakerName(this.target, target) &&
+      sameSpeakerName(this.provider, provider);
 }
 
 class RecordEntry {

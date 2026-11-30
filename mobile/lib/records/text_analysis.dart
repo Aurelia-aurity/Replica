@@ -108,28 +108,6 @@ final _headerSaved = RegExp(r'^저장한 날짜 : ');
 const _headerLines = 5;
 const _minMessages = 2;
 
-/// Whitespace as the server's Python `str.strip()` sees it. Dart's `trim()`
-/// differs slightly (it also removes U+FEFF and keeps U+001C–U+001F).
-const _whitespace = {
-  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, //
-  0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
-  0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
-};
-
-String _strip(String text) {
-  final runes = text.runes.toList();
-  var start = 0, end = runes.length;
-  while (start < end && _whitespace.contains(runes[start])) {
-    start++;
-  }
-  while (end > start && _whitespace.contains(runes[end - 1])) {
-    end--;
-  }
-  return String.fromCharCodes(runes.sublist(start, end));
-}
-
-bool _blank(String text) => text.runes.every(_whitespace.contains);
-
 /// Reads the file as a stream and judges it as the server will. Throws
 /// [TextNotUtf8] for a byte that is not valid UTF-8, [TextRefused] for content
 /// the server refuses, and the read error itself when the file cannot be read.
@@ -149,14 +127,14 @@ Future<TextAnalysis> analyzeTextRecord(RecordFile file) async {
       );
   await for (var line in lines) {
     if (index == 0 && line.startsWith('﻿')) line = line.substring(1);
-    if (!hasText && !_blank(line)) hasText = true;
+    if (!hasText && !isBlankLikeServer(line)) hasText = true;
     if (index < _headerLines) {
       headerTitle = headerTitle || _headerTitle.hasMatch(line);
       headerSaved = headerSaved || _headerSaved.hasMatch(line);
     }
     index++;
     final match = _bracket.firstMatch(line) ?? _dated.firstMatch(line);
-    final name = match == null ? '' : _strip(match.group(1)!);
+    final name = match == null ? '' : stripLikeServer(match.group(1)!);
     if (name.isEmpty) continue;
     // Cutting the name could merge two speakers, and skipping the line could
     // turn a chat into plain text and skip the speaker check: refuse instead.

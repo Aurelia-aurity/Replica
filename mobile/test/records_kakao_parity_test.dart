@@ -266,6 +266,18 @@ void main() {
     });
   });
 
+  test('stored speakers are compared with the server whitespace rule', () {
+    const stored = StoredSpeakers(target: '엄마', provider: '﻿나');
+    // Python strips U+001F and spaces around a name...
+    expect(stored.matches(' 엄마 ', '﻿나'), isTrue);
+    // ...but keeps U+FEFF, which Dart's trim() would remove.
+    expect(stored.matches('엄마', '나'), isFalse);
+    expect(stored.matches('엄마', null), isFalse);
+    expect(const StoredSpeakers(target: '엄마').matches('엄마', null), isTrue);
+    expect(sameSpeakerName(null, null), isTrue);
+    expect(sameSpeakerName('엄마', null), isFalse);
+  });
+
   group('content the server refuses is stopped before the upload', () {
     for (final (text, says) in [
       ('   \n', '내용이 없는 파일'),

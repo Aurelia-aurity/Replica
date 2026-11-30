@@ -161,11 +161,10 @@ class SpeakerCheckController extends ChangeNotifier {
   static bool _holds(StoredSpeakers? stored, Map<String, String?>? sent) {
     if (sent == null) return true;
     if (stored == null) return false;
-    bool same(String? a, String? b) => a?.trim() == b?.trim();
     return (!sent.containsKey('target_speaker') ||
-            same(stored.target, sent['target_speaker'])) &&
+            sameSpeakerName(stored.target, sent['target_speaker'])) &&
         (!sent.containsKey('provider_speaker') ||
-            same(stored.provider, sent['provider_speaker']));
+            sameSpeakerName(stored.provider, sent['provider_speaker']));
   }
 
   void _choose(List<String> names) {

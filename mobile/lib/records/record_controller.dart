@@ -385,7 +385,6 @@ class RecordController extends ChangeNotifier {
           (targetSpeaker != null &&
               (!needsProvider || providerSpeaker != null)));
 
-  /// Cancelling is possible until the file is fully transferred.
   /// Cancelling is possible until the file is fully transferred, except
   /// while `/uploaded` is asked whether an earlier transfer stored it: that
   /// answer can finish the record, and a finished record is kept.
