@@ -967,12 +967,77 @@ void main() {
       server.refuseReservation = _error(
         'INVALID_INPUT',
         retryable: false,
-        field: 'consent_at',
+        field: 'size_bytes',
       );
       final c = picked();
       await c.send();
       expect(c.uploadSucceeded, isFalse);
       expect(c.uploadError, isNot(contains('파일 내용')));
+      expect(c.uploadError, isNot(contains('날짜·시간')));
+    });
+
+    test('a consent time ahead of the server asks to fix the clock', () async {
+      server.refuseReservation = _error(
+        'INVALID_INPUT',
+        retryable: false,
+        field: 'consent_at',
+      );
+      final c = picked();
+      await c.send();
+      expect(c.uploadSucceeded, isFalse);
+      expect(c.uploadError, contains('날짜·시간'));
+      // No record was made, so nothing is kept or deleted, and the same file
+      // can go up again once consent is given again.
+      expect(c.attempt, isNull);
+      expect(c.consent, isFalse);
+      expect(c.selected, isNotNull);
+      expect(c.canUpload, isFalse);
+      expect(server.reservations, 0);
+      c.setConsent(true);
+      expect(c.canUpload, isTrue);
+      await c.send();
+      expect(c.uploadSucceeded, isTrue);
+      // Only the second, new reservation was made.
+      expect(server.reservationIds, hasLength(1));
+      expect(server.deletedIds, isEmpty);
+    });
+
+    testWidgets('SC-04 shows the clock notice and unlocks consent', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 2000);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      server.refuseReservation = _error(
+        'INVALID_INPUT',
+        retryable: false,
+        field: 'consent_at',
+      );
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      await tester.runAsync(() async {
+        c.select(file('voice.m4a'));
+        c.setConsent(true);
+        await c.send();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RecordUploadScreen(controller: c, picker: () async => null),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('날짜와 시간을 자동으로 맞춘 뒤'), findsOneWidget);
+      FilledButton upload() => tester.widget<FilledButton>(
+        find.byKey(const ValueKey('record-upload')),
+      );
+      expect(upload().onPressed, isNull);
+      // Consent can be given again right here.
+      await tester.tap(find.byType(Checkbox));
+      await tester.pump();
+      expect(c.consent, isTrue);
+      expect(upload().onPressed, isNotNull);
+      expect(tester.takeException(), isNull);
     });
 
     test('a record the server failed is not shown as saved', () async {

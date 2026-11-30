@@ -461,6 +461,8 @@ class RecordController extends ChangeNotifier {
         await _afterCancel(latest);
       } else if (error is BackendFailure && isSpeakerFailure(error)) {
         _askSpeakersAgain(error);
+      } else if (error is BackendFailure && _consentInFuture(error)) {
+        _askConsentAgain();
       } else {
         uploadRetryAllowed = error is! BackendFailure || error.retryable;
         uploadError = _uploadMessage(error);
@@ -548,6 +550,22 @@ class RecordController extends ChangeNotifier {
       : job.failed
       ? '이전 임시 기록의 일부 자료를 지우지 못했어요. 기록 목록에서 삭제 상태를 확인해 주세요.'
       : '이전 임시 기록은 삭제를 요청했고 진행 중이에요. 기록 목록에서 상태를 확인할 수 있어요.';
+
+  /// 422 `INVALID_INPUT` on `consent_at`: the server saw the consent time in
+  /// its future, so the device clock runs ahead of it.
+  bool _consentInFuture(BackendFailure failure) =>
+      failure.code == 'INVALID_INPUT' && failure.field == 'consent_at';
+
+  /// The reservation was refused before any record existed (a later
+  /// reservation of the same record reuses a consent time already accepted),
+  /// so the attempt is dropped. After fixing the clock the user consents
+  /// again and the same file goes up with the new consent time.
+  void _askConsentAgain() {
+    attempt = null;
+    consent = false;
+    uploadRetryAllowed = true;
+    uploadError = '기기의 날짜·시간이 서버와 맞지 않아 올리지 못했어요. 휴대폰 설정에서 날짜와 시간을 자동으로 맞춘 뒤, 기록 이용 동의를 다시 체크하고 올려 주세요.';
+  }
 
   /// Shows the speakers the server found in the file so the user can choose
   /// again. Choices the server's list no longer has are cleared; a lone
