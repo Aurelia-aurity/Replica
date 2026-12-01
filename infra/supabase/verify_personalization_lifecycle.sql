@@ -16,6 +16,7 @@ declare
  build1 uuid:=gen_random_uuid(); build2 uuid:=gen_random_uuid();
  chunk1 uuid:=gen_random_uuid(); chunk2 uuid:=gen_random_uuid();
  session_id uuid:=gen_random_uuid(); turn_id uuid:=gen_random_uuid(); llm_id uuid:=gen_random_uuid();
+ legacy_turn_id uuid:=gen_random_uuid(); baseline_turn_id uuid:=gen_random_uuid(); callback_id uuid;
  s public.personalization_snapshots; a public.profile_analysis_attempts; n public.profile_analysis_nodes;
  profile public.style_profiles; replay public.style_profiles; turn_row public.chat_turns;
  runtime jsonb:='{"model":"test-model-r1","tokenizer":"test-tokenizer-r1","template":"test-template-r1"}';
@@ -167,6 +168,21 @@ begin
  turn_row:=public.start_chat_stage_v2(u,turn_id,'llm','test-model',false,llm_id);
  perform public.bind_persona_chat_turn(u,turn_id,llm_id,s.id,build1,profile.id);
  perform public.check_persona_chat_turn(u,turn_id,llm_id,turn_row.llm_attempt);
+
+ perform public.create_chat_turn(u,session_id,legacy_turn_id,'text','synthetic legacy completion');
+ callback_id:=gen_random_uuid();
+ turn_row:=public.start_chat_stage_v2(u,legacy_turn_id,'llm','test-model',false,callback_id);
+ perform public.bind_persona_chat_turn(u,legacy_turn_id,callback_id,s.id,build1,profile.id);
+ turn_row:=public.finish_chat_stage_v2(u,legacy_turn_id,'llm',turn_row.llm_attempt,true,
+     'valid bound answer',1,null,1,'stop',callback_id);
+ if turn_row.answer_status is distinct from 'done' then raise exception 'Bound legacy completion failed'; end if;
+
+ perform public.create_chat_turn(u,session_id,baseline_turn_id,'text','synthetic baseline completion');
+ callback_id:=gen_random_uuid();
+ turn_row:=public.start_chat_stage_v2(u,baseline_turn_id,'llm','test-model',false,callback_id);
+ turn_row:=public.finish_chat_stage_v2(u,baseline_turn_id,'llm',turn_row.llm_attempt,true,
+     'valid baseline answer',1,null,1,'stop',callback_id);
+ if turn_row.answer_status is distinct from 'done' then raise exception 'Baseline completion failed'; end if;
  perform set_config('replica.test.profile',profile.id::text,true);
  perform set_config('replica.test.persona',p::text,true);
  perform set_config('replica.test.record',r::text,true);
