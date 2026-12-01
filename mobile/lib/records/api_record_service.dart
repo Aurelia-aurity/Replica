@@ -70,7 +70,8 @@ class RecordApiExtensions {
   final Future<DeletionJob> Function(RecordApiClient api)? deleteAccount;
 }
 
-/// Adapter for the supplied 2026-10-13 *draft*. Not enabled by main.dart.
+/// Adapter for the app-backend records contract. `AuthGate` uses it for a
+/// partner's records after a real login; previews keep the synthetic service.
 /// No invented file endpoint, bucket path, persona ID or server size limit.
 class ApiRecordService extends RecordService implements RecordApiClient {
   ApiRecordService({

@@ -222,6 +222,15 @@ class RecordPolicy {
     required this.consentVersion,
     this.sendSpeakerSelection = true,
   });
+
+  /// The real record service's policy. The size is the app-backend contract's
+  /// limit (25 MiB; larger files get 413 `FILE_TOO_LARGE`). The consent version
+  /// is the app's label for its current consent text, kept until the wording
+  /// and its version are agreed (#103).
+  static const contract = RecordPolicy(
+    maxBytes: 26214400,
+    consentVersion: 'records-personalization-v1',
+  );
   final int maxBytes;
   final String consentVersion;
 
