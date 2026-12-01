@@ -130,4 +130,6 @@ node infra/supabase/tests/verify_record_metadata.mjs .cache/db-check/node_module
 
 저장소 루트에서 앞서 설치한 PGlite 0.3.14로 `node infra/supabase/tests/verify_deletion_job_workflow.mjs .cache/db-check/node_modules/@electric-sql/pglite/dist/index.js`를 실행하면 기존 저장소 SQL과 새 증분을 적용한 로컬 DB에서 재현할 수 있다.
 
-이 증분은 삭제 단계 완료 처리를 제공하지 않는다. #132에서 서명 발급과 삭제 사이의 경합 규칙을 확정하고 기존 `manifest`의 전환을 검증한 뒤, 원본 최종 확인과 파생 자료 정리·계정 삭제를 추가한다. 그전에는 새 RPC에 작업 처리기를 연결하거나 원격에 적용하지 않는다.
+2026-12-01 개발 Supabase에 `20261201131420 deletion_job_workflow_123`으로 적용했고 원격 롤백 검증을 통과했다. `service_role`만 새 RPC를 실행할 수 있고, `authenticated`는 작업 상태를 조회할 수 있지만 `lease_token`은 조회할 수 없다.
+
+이 증분은 삭제 단계 완료 처리를 제공하지 않는다. #132에서 서명 발급과 삭제 사이의 경합 규칙을 확정하고 기존 `manifest`의 전환을 검증한 뒤, 원본 최종 확인과 파생 자료 정리·계정 삭제를 추가한다. 작업 처리기 연결은 그 완료 경로와 함께 검증한다.
