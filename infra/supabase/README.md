@@ -121,3 +121,13 @@ node infra/supabase/tests/verify_record_metadata.mjs .cache/db-check/node_module
 ```
 
 검증기는 합성 Auth·역할을 만들고, 저장소의 테이블 정의·수정시각·무효화 트리거·RLS 정책을 사용한다. 패치 전에 삽입한 기존 행의 보존과 패치 뒤 롤백 검증을 확인한다. GPU·앱 연결과 여러 PostgreSQL 세션의 동시 실행은 이 로컬 검증 범위 밖이다.
+
+## #123 삭제 작업 시작과 인수
+
+`20261201114529_deletion_job_workflow.sql`은 동일 기록의 삭제 요청 재사용, 처리할 작업 선점, 현재 작업자의 임대 갱신, 실패 작업 수동 재개를 준비하는 증분이다. `request_record_deletion`은 기록 행이 사라졌어도 검증된 소유자의 열린 작업이 있으면 반환한다. 새 RPC 세 개는 `service_role` 전용이다. 직접 조회하는 `authenticated` 역할은 필요한 공개 컬럼을 명시해야 하고, worker 소유 토큰은 조회할 수 없다.
+
+`verify_deletion_job_workflow.sql`은 DB 소유자 연결에서 실행하는 롤백형 검증이다. 같은 요청의 재호출, 재시도 대기 건과 흡수된 작업 제외, 유효한 임대의 중복 인수 차단, 오래된 임대 교체, 고아 실패 작업 회수와 사용자 간 접근 차단을 확인한다.
+
+저장소 루트에서 앞서 설치한 PGlite 0.3.14로 `node infra/supabase/tests/verify_deletion_job_workflow.mjs .cache/db-check/node_modules/@electric-sql/pglite/dist/index.js`를 실행하면 기존 저장소 SQL과 새 증분을 적용한 로컬 DB에서 재현할 수 있다.
+
+이 증분은 삭제 단계 완료 처리를 제공하지 않는다. #132에서 서명 발급과 삭제 사이의 경합 규칙을 확정하고 기존 `manifest`의 전환을 검증한 뒤, 원본 최종 확인과 파생 자료 정리·계정 삭제를 추가한다. 그전에는 새 RPC에 작업 처리기를 연결하거나 원격에 적용하지 않는다.
