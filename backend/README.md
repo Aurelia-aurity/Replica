@@ -12,7 +12,7 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 - 대화 상대(`/personas`)와 대화방 생성(`/sessions`)도 같은 방식으로 동작합니다.
 - 가짜 DB·가짜 AI로 시험했습니다. **실제 Supabase와 실제 AI 서버에는 아직 연결해 보지 않았습니다.**
 - **음성 대화 흐름(`/chat/voice`, `/chat/turns/{id}/tts`)** 도 같은 방식으로 구현했습니다(음성 → STT → LLM → TTS, 단계마다 DB 저장).
-  STT·TTS는 아직 **Mock**입니다. 공급자와 호출 규격이 정해지면 `app/clients/stt.py`, `tts.py`에 구현을 추가합니다.
+  STT·TTS는 기본이 **Mock**이고, `STT_PROVIDER`·`TTS_PROVIDER=elevenlabs`로 ElevenLabs(STT `scribe_v2`, TTS `eleven_flash_v2_5`, 한국어)를 쓸 수 있습니다. 설정은 `.env.example`을 따르며 API 키는 `.env`에만 둡니다. 실제 호출 결과는 아직 확인하지 않았습니다.
 - `/stt`, `/tts`는 개발 점검용이며 **기본이 꺼져 있습니다**(404). `DEV_SPEECH_ROUTES=true`로 켜도 `APP_ENV=prod`에서는 열리지 않고, `APP_ENV=dev`에서는 로그인(Bearer)이 필요하며, `APP_ENV=local`에서만 로그인 없이 Mock으로 동작합니다.
 - LLM은 `LLM_MODE=mock`(고정 응답) 또는 `remote`(AI 서버 호출 계약 `../contracts/baseline`, 담당자 합의 전)입니다.
 - `app/db/`는 PR #45·#61의 Supabase DB 모듈입니다. #63의 API와 함께 검증하며, #61의 요청 ID 검증 보완을 유지합니다.
@@ -28,7 +28,7 @@ backend/
 │  ├─ routers/         # API 엔드포인트 (health, personas, sessions, chat, speech)
 │  ├─ schemas/         # 요청·응답 형식 (프론트와의 약속)
 │  ├─ services/        # 텍스트(chat_text.py)·음성(chat_voice.py) 대화 한 턴, 단계 공통 처리(turn_stages.py), /stt·/tts 점검(pipeline.py)
-│  ├─ clients/         # 외부 호출 (LLM 서버, STT API, TTS API). STT·TTS는 현재 Mock
+│  ├─ clients/         # 외부 호출 (LLM 서버, STT API, TTS API). STT·TTS는 Mock과 ElevenLabs(elevenlabs.py)
 │  └─ db/              # Supabase 로그인 확인·저장·조회 모듈 (#45, #61)
 ├─ tests/              # pytest
 ├─ Dockerfile          # 컨테이너 이미지 (build context: backend/)

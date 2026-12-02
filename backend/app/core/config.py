@@ -33,6 +33,16 @@ class Settings(BaseSettings):
     llm_model_name: str = "Qwen/Qwen3-8B"
     stt_provider: str = "mock"
     tts_provider: str = "mock"
+    # STT_PROVIDER·TTS_PROVIDER=elevenlabs일 때만 쓴다. 키는 .env에만 둔다.
+    elevenlabs_api_key: SecretStr | None = None
+    elevenlabs_base_url: str = "https://api.elevenlabs.io"
+    elevenlabs_stt_model: str = "scribe_v2"  # 한국어 지원 확인. scribe_v3도 쓸 수 있다.
+    # Flash v2(eleven_flash_v2)는 영어 전용이라 한국어에는 쓰지 않는다. Flash v2.5가 한국어를 지원한다.
+    elevenlabs_tts_model: str = "eleven_flash_v2_5"
+    elevenlabs_voice_id: str | None = None  # 목소리 선택은 서비스 결정 사항이라 기본값이 없다.
+    elevenlabs_tts_output_format: str = "mp3_44100_128"  # mp3_* 또는 wav_*
+    elevenlabs_language_code: str | None = "ko"
+    elevenlabs_timeout_seconds: float = Field(default=60.0, gt=0)  # 호출 한 번의 대기 시간(임시 값)
     # 개발용 /stt, /tts 점검 라우트. 기본은 꺼짐(404). 켜도 APP_ENV=prod에서는 열리지 않고,
     # APP_ENV=dev에서는 로그인(Bearer)이 필요하다. 외부 음성 공급자 비용·키가 걸린 경로라서 기본을 닫아 둔다(#67 N1).
     dev_speech_routes: bool = False
