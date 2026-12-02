@@ -712,7 +712,7 @@ void main() {
       expect(upload.progress, 1.0);
     });
 
-    test('maps a rejected upload to a typed failure', () async {
+    test('maps a rejected upload to a Storage rejection', () async {
       final client = MockClient.streaming((request, stream) async {
         await stream.drain<void>();
         return http.StreamedResponse(const Stream.empty(), 403);
@@ -729,11 +729,12 @@ void main() {
             ]),
           ),
         ),
+        // Not a backend failure, so it cannot end the session.
         throwsA(
-          isA<BackendFailure>().having(
-            (f) => f.kind,
-            'kind',
-            BackendFailureKind.forbidden,
+          isA<RecordStorageRejected>().having(
+            (f) => f.statusCode,
+            'statusCode',
+            403,
           ),
         ),
       );
@@ -916,7 +917,11 @@ void main() {
       final calls = <String>[];
       late String id;
       final client = MockClient((request) async {
-        calls.add(request.method);
+        calls.add('${request.method} ${request.url.path.split('/')[1]}');
+        // No deletion job exists for this record.
+        if (request.url.path == '/deletion-jobs') {
+          return http.Response(jsonEncode({'items': []}), 200);
+        }
         if (missing) return http.Response('{}', 404);
         return http.Response(jsonEncode(recordJson(id, status: status)), 200);
       });
@@ -926,8 +931,9 @@ void main() {
       id = upload.id;
       expect(await api.discardUpload(upload), isNull);
       missing = true;
+      // A 404 may be a record being deleted: its deletion job is looked up.
       expect(await api.discardUpload(upload), isNull);
-      expect(calls, ['GET', 'GET']);
+      expect(calls, ['GET records', 'GET records', 'GET deletion-jobs']);
       // Never reserved: nothing to look up at all.
       calls.clear();
       await api.discardUpload(_upload(file('b.txt')));
@@ -1002,6 +1008,15 @@ void main() {
       expect(on['target_speaker'], '엄마');
       expect(on['provider_speaker'], '나');
       expect(on.containsKey('user_id'), isFalse);
+      // The contract now carries the speaker fields, so they are sent by
+      // default.
+      expect(
+        const RecordPolicy(
+          maxBytes: 1,
+          consentVersion: 'test',
+        ).sendSpeakerSelection,
+        isTrue,
+      );
     });
   });
 }

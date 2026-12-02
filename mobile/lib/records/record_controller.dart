@@ -133,6 +133,11 @@ class RecordController extends ChangeNotifier {
   String? analysisError;
   String? targetSpeaker;
   String? providerSpeaker;
+
+  /// The server refused the speakers after the upload (422 `SPEAKER_*`) and
+  /// [analysis] now holds the speakers it found: choose again and only
+  /// `/uploaded` is called, without sending the file again.
+  bool speakerRecovery = false;
   Future<void>? _analysis;
   int _analysisToken = 0;
 
@@ -234,6 +239,27 @@ class RecordController extends ChangeNotifier {
 
   // --- Selection and analysis ----------------------------------------------
 
+  /// The upload screen was left. A failed attempt the same record can never
+  /// recover from (retry disabled) is cleaned up now rather than when the next
+  /// upload starts, so the reservation does not stay `uploading`. A record
+  /// waiting for its speakers is kept: it continues from the list.
+  void leaveUpload() {
+    final left = attempt;
+    if (left == null ||
+        uploading ||
+        uploadSucceeded ||
+        uploadRetryAllowed ||
+        speakerRecovery ||
+        !left.reservationRequested) {
+      return;
+    }
+    attempt = null;
+    // The deletion card shows whether the request was made, is in progress
+    // or failed.
+    unawaited(_discardQuietly(left));
+    _changed();
+  }
+
   void beginSelection() {
     if (uploading) return;
     // A failed attempt that is abandoned must not leave a reservation behind.
@@ -262,6 +288,7 @@ class RecordController extends ChangeNotifier {
     analysisError = null;
     targetSpeaker = null;
     providerSpeaker = null;
+    speakerRecovery = false;
     _analysis = null;
   }
 
@@ -283,34 +310,59 @@ class RecordController extends ChangeNotifier {
 
   Future<void> _analyze(RecordFile file, int token) async {
     TextAnalysis? result;
-    var failed = false;
+    Object? failure;
     try {
       result = await analyze(file);
-    } catch (_) {
-      failed = true;
+    } catch (error) {
+      failure = error;
     }
     if (_disposed || token != _analysisToken) return;
     analyzing = false;
-    if (failed) {
-      // The upload does not depend on the speaker step; fall back to the file.
-      analysis = TextAnalysis.plain;
-      analysisError = '파일 내용을 확인하지 못해 화자 선택 없이 올려요.';
-    } else {
+    if (failure == null) {
       analysis = result;
+    } else {
+      // The server would refuse a text it cannot read, so it is not sent:
+      // the reservation would be left behind for nothing.
+      analysis = null;
+      analysisError = switch (failure) {
+        TextNotUtf8() =>
+          'UTF-8로 저장된 텍스트 파일만 올릴 수 있어요. 파일을 UTF-8로 다시 저장한 뒤 선택해 주세요.',
+        TextRefused(reason: TextRefusal.blank) =>
+          '내용이 없는 파일은 올릴 수 없어요. 다른 파일을 골라 주세요.',
+        TextRefused(reason: TextRefusal.nameTooLong) =>
+          '이름이 $maxSpeakerName자를 넘는 화자가 있는 대화는 올릴 수 없어요. 다른 파일을 골라 주세요.',
+        TextRefused(reason: TextRefusal.tooManySpeakers) =>
+          '화자가 ${formatCount(maxSpeakers)}명을 넘는 대화는 올릴 수 없어요. 다른 파일을 골라 주세요.',
+        TextRefused(reason: TextRefusal.noMessages) =>
+          '카카오톡 대화 파일이지만 대화 내용이 없어요. 다른 파일을 골라 주세요.',
+        _ => '파일을 읽지 못했어요. 파일을 다시 선택해 주세요.',
+      };
     }
     _changed();
   }
 
+  /// The picked text cannot be uploaded: not UTF-8, unreadable, or content
+  /// the server would refuse (see [TextRefusal]).
+  bool get textUnreadable => analysisError != null;
+
   bool get needsSpeakers => analysis?.needsSpeakerSelection ?? false;
+  bool get needsProvider => analysis?.needsProviderSelection ?? false;
+  bool get singleSpeaker => analysis?.singleSpeaker ?? false;
+
+  /// Speakers can be chosen before the upload starts, and again when the
+  /// server asks for it.
+  bool get _speakersLocked =>
+      uploading || (attempt != null && !speakerRecovery);
 
   void selectTarget(String? name) {
-    if (uploading || attempt != null || name == providerSpeaker) return;
+    if (_speakersLocked || name == providerSpeaker) return;
     targetSpeaker = name;
     _changed();
   }
 
   void selectProvider(String? name) {
-    if (uploading || attempt != null || name == targetSpeaker) return;
+    if (_speakersLocked || !needsProvider) return;
+    if (name == targetSpeaker) return;
     providerSpeaker = name;
     _changed();
   }
@@ -326,16 +378,40 @@ class RecordController extends ChangeNotifier {
       consent &&
       !uploading &&
       !analyzing &&
+      !textUnreadable &&
       !uploadSucceeded &&
       uploadRetryAllowed &&
-      (!needsSpeakers || (targetSpeaker != null && providerSpeaker != null));
+      (!needsSpeakers ||
+          (targetSpeaker != null &&
+              (!needsProvider || providerSpeaker != null)));
 
-  /// Cancelling is possible until the file is fully transferred.
+  /// Cancelling is possible until the file is fully transferred, except
+  /// while `/uploaded` is asked whether an earlier transfer stored it: that
+  /// answer can finish the record, and a finished record is kept.
   bool get canCancelUpload =>
       uploading &&
       !cancelling &&
+      !(attempt?.confirming ?? false) &&
       (attempt?.stage == UploadStage.reserve ||
           attempt?.stage == UploadStage.transfer);
+
+  /// The upload finished, but the record was already confirmed with other
+  /// speakers than the ones chosen here (for example on another device).
+  bool get speakerConflict =>
+      uploadSucceeded && (attempt?.speakerConflict ?? false);
+
+  /// Says which speakers the record keeps when [speakerConflict].
+  String? get speakerConflictMessage {
+    if (!speakerConflict) return null;
+    final stored = attempt?.storedSpeakers;
+    final target = stored?.target;
+    final provider = stored?.provider;
+    final kept = target == null
+        ? ''
+        : '(대화 상대: $target${provider == null ? '' : ', 제공자: $provider'})';
+    return '이 기록은 이미 다른 화자로 확정됐어요$kept. '
+        '고른 화자로는 바꿀 수 없어요. 바꾸려면 기록 목록에서 이 기록을 삭제한 뒤 새로 올려 주세요.';
+  }
 
   Future<void> send() async {
     // Let the speaker lookup of the just-picked file finish first.
@@ -347,12 +423,21 @@ class RecordController extends ChangeNotifier {
       _changed();
       return;
     }
+    final retried = attempt;
+    if (speakerRecovery && retried != null) {
+      // Sent with the next `/uploaded`; null clears what was reserved.
+      retried.targetSpeaker = needsSpeakers ? targetSpeaker : null;
+      retried.providerSpeaker = needsProvider ? providerSpeaker : null;
+      retried.speakersChanged = true;
+      speakerRecovery = false;
+    }
     final current = attempt ??= RecordUpload(
       file: selected!,
       consentAt: DateTime.now(),
       consentVersion: service.policy.consentVersion,
       targetSpeaker: needsSpeakers ? targetSpeaker : null,
-      providerSpeaker: needsSpeakers ? providerSpeaker : null,
+      // A one-speaker file sends the confirmed speaker alone.
+      providerSpeaker: needsProvider ? providerSpeaker : null,
     );
     current.onProgress = _changed;
     uploading = true;
@@ -360,26 +445,159 @@ class RecordController extends ChangeNotifier {
     uploadNotice = null;
     _changed();
     try {
-      await service.upload(current, _changed);
+      await _runUpload(current);
       if (_disposed) return;
       uploadSucceeded = true;
       await refresh();
     } on UploadCancelled {
       if (_disposed) return;
-      await _afterCancel(current);
+      // A mismatch may have replaced the attempt with a new record.
+      await _afterCancel(attempt ?? current);
     } catch (error) {
       if (_disposed) return;
-      if (current.cancelToken.isCancelled) {
-        await _afterCancel(current);
+      final latest = attempt ?? current;
+      if (latest.cancelToken.isCancelled) {
+        await _afterCancel(latest);
+      } else if (error is BackendFailure && isSpeakerFailure(error)) {
+        _askSpeakersAgain(error);
+      } else if (error is BackendFailure && _consentInFuture(error)) {
+        _askConsentAgain();
       } else {
         uploadRetryAllowed = error is! BackendFailure || error.retryable;
         uploadError = _uploadMessage(error);
       }
     } finally {
       current.onProgress = null;
+      attempt?.onProgress = null;
       uploading = false;
       cancelling = false;
       _changed();
+    }
+  }
+
+  /// Runs the upload and the recoveries that need no new choice from the user.
+  ///
+  /// - 422 `SPEAKER_NOT_ALLOWED`: the server needs no value there (not a chat,
+  ///   or one speaker and no provider), so the value is cleared with `null`
+  ///   and `/uploaded` is called again once.
+  /// - 409 `UPLOAD_SIZE_MISMATCH`: a stored original of another size cannot be
+  ///   replaced under the same record, so the record is deleted and, if the
+  ///   file on the device is still the reserved size, the same file, consent
+  ///   and speakers are sent once more as a new record. Otherwise the user
+  ///   picks the file again.
+  Future<void> _runUpload(RecordUpload first) async {
+    var current = first;
+    var restarted = false;
+    var cleared = false;
+    // The record replaced after a size mismatch, whose deletion was requested.
+    String? replaced;
+    while (true) {
+      BackendFailure refused;
+      try {
+        await service.upload(current, _changed);
+        if (replaced != null) {
+          // The deletion card may have a newer state by now.
+          uploadNotice =
+              '저장된 원본의 크기가 달라 새 기록으로 다시 올렸어요. '
+              '${_replacedDeletion(deletions[replaced]?.job)}';
+        }
+        return;
+      } on BackendFailure catch (failure) {
+        if (current.cancelToken.isCancelled) rethrow;
+        refused = failure;
+      }
+      if (refused.code == 'SPEAKER_NOT_ALLOWED' && !cleared) {
+        cleared = true;
+        if (refused.field != 'provider_speaker') current.targetSpeaker = null;
+        current.providerSpeaker = null;
+        current.speakersChanged = true;
+        continue;
+      }
+      if (refused.code != 'UPLOAD_SIZE_MISMATCH') throw refused;
+      // A failed delete request keeps the attempt, so retrying asks again.
+      // `202` only creates the deletion job; it is not a finished deletion.
+      final job = await _discardUpload(current);
+      if (_disposed) return;
+      final unchanged = !restarted && await _hasReservedSize(current.file);
+      if (_disposed) return;
+      if (!unchanged) {
+        // Its deletion is requested (see the deletion card); picking the file
+        // again starts a new record.
+        attempt = null;
+        throw BackendFailure(
+          BackendFailureKind.generic,
+          code: restarted ? 'UPLOAD_SIZE_MISMATCH' : 'FILE_CHANGED',
+        );
+      }
+      restarted = true;
+      replaced = current.id;
+      current = current.restart()..onProgress = _changed;
+      attempt = current;
+      uploadNotice =
+          '저장된 원본의 크기가 달라 새 기록으로 다시 올리고 있어요. '
+          '${_replacedDeletion(job)}';
+      _changed();
+    }
+  }
+
+  /// How far deleting the replaced record has got. Only a `completed` job with
+  /// no remaining steps is a finished deletion.
+  String _replacedDeletion(DeletionJob? job) => job == null
+      ? '이전 임시 기록의 삭제 상태는 확인하지 못했어요. 기록 목록에서 확인해 주세요.'
+      : job.complete
+      ? '이전 임시 기록은 삭제했어요.'
+      : job.failed
+      ? '이전 임시 기록의 일부 자료를 지우지 못했어요. 기록 목록에서 삭제 상태를 확인해 주세요.'
+      : '이전 임시 기록은 삭제를 요청했고 진행 중이에요. 기록 목록에서 상태를 확인할 수 있어요.';
+
+  /// 422 `INVALID_INPUT` on `consent_at`: the server saw the consent time in
+  /// its future, so the device clock runs ahead of it.
+  bool _consentInFuture(BackendFailure failure) =>
+      failure.code == 'INVALID_INPUT' && failure.field == 'consent_at';
+
+  /// The reservation was refused before any record existed (a later
+  /// reservation of the same record reuses a consent time already accepted),
+  /// so the attempt is dropped. After fixing the clock the user consents
+  /// again and the same file goes up with the new consent time.
+  void _askConsentAgain() {
+    attempt = null;
+    consent = false;
+    uploadRetryAllowed = true;
+    uploadError = '기기의 날짜·시간이 서버와 맞지 않아 올리지 못했어요. 휴대폰 설정에서 날짜와 시간을 자동으로 맞춘 뒤, 기록 이용 동의를 다시 체크하고 올려 주세요.';
+  }
+
+  /// Shows the speakers the server found in the file so the user can choose
+  /// again. Choices the server's list no longer has are cleared; a lone
+  /// speaker still needs the user's own tap.
+  void _askSpeakersAgain(BackendFailure failure) {
+    final names = failure.speakers ?? const <String>[];
+    _analysisToken++;
+    _analysis = null;
+    analyzing = false;
+    analysisError = null;
+    analysis = TextAnalysis.fromServer(names);
+    if (!names.contains(targetSpeaker)) targetSpeaker = null;
+    if (!needsProvider || !names.contains(providerSpeaker)) {
+      providerSpeaker = null;
+    }
+    speakerRecovery = true;
+    uploadRetryAllowed = true;
+    uploadError = names.isEmpty
+        ? '화자 확인이 필요해요. 다시 시도해 주세요. 파일은 다시 올리지 않아요.'
+        : '서버가 파일에서 확인한 화자로 다시 골라 주세요. 파일은 다시 올리지 않아요.';
+  }
+
+  /// Whether the picked file still has the size it was reserved with.
+  Future<bool> _hasReservedSize(RecordFile file) async {
+    try {
+      var size = 0;
+      await for (final chunk in file.openRead()) {
+        size += chunk.length;
+        if (size > file.sizeBytes) return false;
+      }
+      return size == file.sizeBytes;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -388,6 +606,24 @@ class RecordController extends ChangeNotifier {
     if (error is BackendFailure) {
       if (error.code == 'FILE_CHANGED') {
         return '올리는 도중 파일이 바뀌었어요. 파일을 다시 선택해 주세요.';
+      }
+      if (error.code == 'UPLOAD_SIZE_MISMATCH') {
+        return '저장된 원본의 크기가 맞지 않아 올리지 못했어요. 파일을 다시 선택해 주세요.';
+      }
+      // Without `field` the file's content was refused (unreadable text, a
+      // speaker name over 100 characters, too many speakers, no messages, an
+      // audio format mismatch). The same record cannot be fixed.
+      if (error.code == 'INVALID_INPUT' && error.field == null) {
+        return '파일 내용을 처리하지 못했어요. 파일을 확인한 뒤 ‘새 파일로 시작’으로 다시 올려 주세요. 올리던 임시 기록은 새 파일로 시작하거나 이 화면을 나가면 삭제를 요청하고, 진행 상태는 기록 목록에서 볼 수 있어요.';
+      }
+      if (error.code == 'NOT_FOUND') {
+        return '기록을 찾을 수 없어요. 이미 삭제됐을 수 있어요. 기록 목록을 확인한 뒤 새 파일로 다시 올려 주세요.';
+      }
+      if (error.code == 'RECORD_DELETING') {
+        return '이 기록은 삭제되고 있어요. 새 파일로 다시 올려 주세요.';
+      }
+      if (error.code == 'RECORD_FAILED') {
+        return '서버에서 이 기록을 처리하지 못했어요. 기록 목록에서 상태를 확인하거나 새 파일로 다시 올려 주세요.';
       }
       if (error.kind == BackendFailureKind.forbidden) {
         return '이 기록을 올릴 권한이 없어요.';

@@ -11,13 +11,23 @@ import 'record_playback.dart';
 import 'record_review.dart';
 import 'record_service.dart';
 
-/// Supply only after agreeing the upload protocol. Must reconcile an ambiguous
-/// previous transfer, preserve record ID and never overwrite an existing
-/// original. Report progress with `upload.reportProgress` and stop with
-/// `UploadCancelled` once `upload.cancelToken` is cancelled.
-/// See `HttpRecordFileTransport` for a streaming implementation.
+/// Sends one original file, normally to the signed upload of the record's
+/// latest reservation (`upload.uploadTarget`). Report progress with
+/// `upload.reportProgress`, stop with `UploadCancelled` once
+/// `upload.cancelToken` is cancelled, and raise [RecordStorageRejected] when
+/// Storage refuses the request. See `HttpRecordFileTransport`.
 abstract class RecordFileTransport {
   Future<void> ensureUploaded(RecordUpload upload);
+}
+
+/// Storage refused the transfer (for example an expired or rejected
+/// signature). Storage is not the backend: this never ends the session, and
+/// the record is reserved again for a new signature.
+class RecordStorageRejected implements Exception {
+  const RecordStorageRejected(this.statusCode);
+  final int statusCode;
+  @override
+  String toString() => 'RecordStorageRejected($statusCode)';
 }
 
 /// Authenticated access to the backend for the optional hooks below.
@@ -60,7 +70,8 @@ class RecordApiExtensions {
   final Future<DeletionJob> Function(RecordApiClient api)? deleteAccount;
 }
 
-/// Adapter for the supplied 2026-10-13 *draft*. Not enabled by main.dart.
+/// Adapter for the app-backend records contract. `AuthGate` uses it for a
+/// partner's records after a real login; previews keep the synthetic service.
 /// No invented file endpoint, bucket path, persona ID or server size limit.
 class ApiRecordService extends RecordService implements RecordApiClient {
   ApiRecordService({
@@ -71,7 +82,15 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     required this.policy,
     required this.fileTransport,
     this.extensions = const RecordApiExtensions(),
+    this.clock = DateTime.now,
   }) : _backend = BackendService(auth);
+
+  /// Used to tell whether a signed upload URL has expired.
+  final DateTime Function() clock;
+
+  /// A signature this close to expiring is renewed before sending, so it does
+  /// not run out between the check and the request.
+  static const signatureMargin = Duration(seconds: 30);
   final http.Client client;
   final Uri baseUrl;
   final AuthService auth;
@@ -265,7 +284,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     String method,
     String path, {
     Map<String, String>? query,
-    Map<String, Object>? body,
+    Map<String, Object?>? body,
     bool allowNotFound = false,
   }) => _backend.run(() async {
     final headers = await auth.authorizationHeaders();
@@ -378,7 +397,9 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       return null;
     }
     final existing = await _find(upload.id);
-    if (existing == null) return null;
+    // A record being deleted is hidden from lookups, so a 404 does not show
+    // that its original is gone: continue its deletion job if it has one.
+    if (existing == null) return _latestDeletionJob(upload.id);
     // An upload that already completed is a finished record: keep it.
     if (existing.status != RecordStatus.uploading &&
         existing.status != RecordStatus.deleting) {
@@ -386,6 +407,15 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     }
     // Deleting the same record again returns the existing job by contract.
     return deleteRecord(upload.id);
+  }
+
+  /// The newest deletion job of a record (the list is newest first), or
+  /// null when the record never had one.
+  Future<DeletionJob?> _latestDeletionJob(String recordId) async {
+    for (final job in await deletionJobs()) {
+      if (job.targetType == 'record' && job.targetId == recordId) return job;
+    }
+    return null;
   }
 
   @override
@@ -399,58 +429,316 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       throw StateError('Consent version changed');
     }
     upload.cancelToken.throwIfCancelled();
-    if (upload.stage == UploadStage.reserve) {
-      RecordEntry? existing;
-      if (upload.reservationRequested) existing = await _find(upload.id);
-      upload.cancelToken.throwIfCancelled();
-      if (existing == null) {
-        upload.reservationRequested = true;
-        final response = await _request(
-          'POST',
-          '/records',
-          body: upload.reservationJson(
-            personaId,
-            includeSpeakers: policy.sendSpeakerSelection,
-          ),
-        );
-        existing = RecordEntry.fromJson(
-          jsonDecode(response.body) as Map<String, dynamic>,
-        );
+    // One automatic renewal per attempt for an expired or refused signature;
+    // a second refusal is left to the user's retry.
+    var renewed = false;
+    // One automatic resend when `/uploaded` finds no original.
+    var resent = false;
+    while (upload.stage != UploadStage.done) {
+      if (upload.stage == UploadStage.complete) {
+        resent = await _complete(upload, resend: !resent) || resent;
+        onStageChanged();
+        continue;
+      }
+      if (upload.stage == UploadStage.reserve) {
+        await _reserve(upload);
+        onStageChanged();
+        continue;
       }
       upload.cancelToken.throwIfCancelled();
-      if (existing.id != upload.id) throw StateError('Record ID mismatch');
-      if (existing.status == RecordStatus.deleting) {
-        throw StateError('Record deleted');
+      // An earlier transfer may have stored the file even though its answer
+      // was lost: ask the server first (contract: '끊긴 전송·응답 유실').
+      if (upload.transferStarted) {
+        // The answer may finish the record, so cancelling waits for it.
+        upload.confirming = true;
+        onStageChanged();
+        final bool stored;
+        try {
+          stored = await _completedAlready(upload);
+        } finally {
+          upload.confirming = false;
+        }
+        if (stored) {
+          upload.stage = UploadStage.done;
+          onStageChanged();
+          return;
+        }
+        onStageChanged();
       }
-      upload.stage = existing.status == RecordStatus.uploading
-          ? UploadStage.transfer
-          : UploadStage.done;
-      onStageChanged();
-    }
-    if (upload.stage == UploadStage.transfer) {
       upload.cancelToken.throwIfCancelled();
+      if (upload.originalStored) {
+        upload.stage = UploadStage.complete;
+        onStageChanged();
+        continue;
+      }
+      final target = upload.uploadTarget;
+      // Renew a signature the device clock sees as expiring, once. A fresh
+      // signature that still looks expired means the device clock is off, so
+      // it is sent anyway and Storage decides; its refusal is handled below.
+      if (!renewed &&
+          target != null &&
+          target.expiredAt(clock(), margin: signatureMargin)) {
+        upload.stage = UploadStage.reserve;
+        renewed = true;
+        continue;
+      }
       upload.reportProgress(0);
-      await _backend.run(() => fileTransport.ensureUploaded(upload));
+      upload.transferStarted = true;
+      try {
+        await _backend.run(() => fileTransport.ensureUploaded(upload));
+      } on RecordStorageRejected catch (rejection) {
+        upload.cancelToken.throwIfCancelled();
+        // Expired or refused signature: reserve again with the same ID. The
+        // next transfer asks `/uploaded` first, in case the file is stored.
+        upload.stage = UploadStage.reserve;
+        if (renewed) throw _storageFailure(rejection.statusCode);
+        renewed = true;
+        continue;
+      }
       // The file is stored but the user cancelled meanwhile: discard it.
       upload.cancelToken.throwIfCancelled();
       upload.stage = UploadStage.complete;
       onStageChanged();
     }
-    if (upload.stage == UploadStage.complete) {
-      upload.cancelToken.throwIfCancelled();
-      // A previous completion may have succeeded even if its response was lost.
-      final existing = await _find(upload.id);
-      upload.cancelToken.throwIfCancelled();
-      if (existing == null) throw StateError('Record no longer exists');
-      if (existing.status == RecordStatus.deleting) {
-        throw StateError('Record deleted');
+  }
+
+  /// Tells the server the original is in place. Returns true when the server
+  /// had no original (409 `UPLOAD_MISSING`) and [resend] allowed sending it
+  /// again; otherwise that failure is rethrown with the upload set to send the
+  /// file on the next attempt.
+  ///
+  /// 409 `UPLOAD_SIZE_MISMATCH` is rethrown as is: a stored original cannot be
+  /// replaced, so the caller deletes the record and starts a new one.
+  Future<bool> _complete(RecordUpload upload, {required bool resend}) async {
+    upload.cancelToken.throwIfCancelled();
+    // A previous completion may have succeeded even if its response was lost.
+    final existing = await _find(upload.id);
+    upload.cancelToken.throwIfCancelled();
+    // The record is gone (404): retrying the same record cannot help.
+    if (existing == null) throw _recordMissing;
+    if (existing.status == RecordStatus.deleting) {
+      throw _recordDeleting;
+    }
+    if (existing.status == RecordStatus.failed) throw _recordFailed;
+    if (existing.status != RecordStatus.uploading) {
+      // Finished already (an answer was lost, or another request finished
+      // it): it must hold this upload's speaker choice to count as such.
+      await _checkStoredSpeakers(upload, existing);
+    } else {
+      try {
+        await _uploaded(upload);
+      } on BackendFailure catch (failure) {
+        if (failure.code == 'CONFLICT') {
+          await _settleConflict(upload, failure);
+          upload.cancelToken.throwIfCancelled();
+          upload.stage = UploadStage.done;
+          return false;
+        }
+        if (failure.code != 'UPLOAD_MISSING') rethrow;
+        // Send it again: to the same signature, or to a new one when the
+        // reservation gave none (it had said the original was stored).
+        upload.stage = upload.uploadTarget == null
+            ? UploadStage.reserve
+            : UploadStage.transfer;
+        upload.originalStored = false;
+        upload.transferStarted = false;
+        if (!resend) rethrow;
+        return true;
       }
-      if (existing.status == RecordStatus.uploading) {
-        await _request('POST', '/records/${upload.id}/uploaded');
-      }
-      upload.cancelToken.throwIfCancelled();
+    }
+    upload.cancelToken.throwIfCancelled();
+    upload.stage = UploadStage.done;
+    return false;
+  }
+
+  /// Reserves the record, or reserves it again with the same ID, which returns
+  /// a fresh signed upload (or `upload: null` when the original is already
+  /// stored). A record that has moved past `uploading` is finished.
+  Future<void> _reserve(RecordUpload upload) async {
+    RecordEntry? existing;
+    if (upload.reservationRequested) existing = await _find(upload.id);
+    upload.cancelToken.throwIfCancelled();
+    if (existing != null && existing.id != upload.id) {
+      throw StateError('Record ID mismatch');
+    }
+    if (existing?.status == RecordStatus.deleting) {
+      throw _recordDeleting;
+    }
+    if (existing?.status == RecordStatus.failed) throw _recordFailed;
+    if (existing != null && existing.status != RecordStatus.uploading) {
+      await _checkStoredSpeakers(upload, existing);
       upload.stage = UploadStage.done;
-      onStageChanged();
+      return;
+    }
+    upload.reservationRequested = true;
+    final response = await _request(
+      'POST',
+      '/records',
+      body: upload.reservationJson(
+        personaId,
+        includeSpeakers: policy.sendSpeakerSelection,
+      ),
+    );
+    upload.cancelToken.throwIfCancelled();
+    final json = jsonDecode(response.body) as Map<String, dynamic>;
+    final reserved = RecordEntry.fromJson(json);
+    if (reserved.id != upload.id) throw StateError('Record ID mismatch');
+    if (reserved.status == RecordStatus.deleting) {
+      throw _recordDeleting;
+    }
+    if (reserved.status == RecordStatus.failed) throw _recordFailed;
+    // Every reservation answer replaces the previous signature.
+    final info = json['upload'];
+    upload.originalStored = json.containsKey('upload') && info == null;
+    upload.uploadTarget = info == null
+        ? null
+        : RecordUploadTarget.fromJson(info);
+    upload.stage = reserved.status == RecordStatus.uploading
+        ? UploadStage.transfer
+        : UploadStage.done;
+  }
+
+  /// Whether this upload states a speaker choice the stored record must hold.
+  bool _choseSpeakers(RecordUpload upload) =>
+      policy.sendSpeakerSelection &&
+      (upload.targetSpeaker != null || upload.speakersChanged);
+
+  /// A record already past `uploading` keeps the speakers it was confirmed
+  /// with; `/uploaded` never changes them. When they are not this upload's
+  /// choice, the upload is marked as a conflict instead of a plain success.
+  Future<void> _checkStoredSpeakers(
+    RecordUpload upload,
+    RecordEntry record,
+  ) async {
+    if (!_choseSpeakers(upload)) return;
+    final stored = record.speakers;
+    if (stored != null) {
+      if (!stored.matches(upload.targetSpeaker, upload.providerSpeaker)) {
+        _markConflict(upload, stored);
+      }
+      return;
+    }
+    // The record does not show its speakers: the server compares them.
+    if (!upload.speakersChanged) return;
+    try {
+      await _uploaded(upload);
+    } on BackendFailure catch (failure) {
+      if (failure.code != 'CONFLICT') rethrow;
+      await _settleConflict(upload, failure);
     }
   }
+
+  /// 409 `CONFLICT` from `/uploaded`: the record failed, is being deleted, or
+  /// was already confirmed with other speakers. Looks it up again to tell
+  /// which (contract: '기록을 다시 조회해 저장된 화자를 확인하고 알림').
+  Future<void> _settleConflict(
+    RecordUpload upload,
+    BackendFailure conflict,
+  ) async {
+    final record = await _find(upload.id);
+    if (record == null) throw _recordMissing;
+    switch (record.status) {
+      case RecordStatus.deleting:
+        throw _recordDeleting;
+      case RecordStatus.failed:
+        throw _recordFailed;
+      case RecordStatus.uploading:
+        throw conflict;
+      case RecordStatus.uploaded ||
+          RecordStatus.processing ||
+          RecordStatus.ready:
+        final stored = record.speakers;
+        if (stored == null ||
+            !stored.matches(upload.targetSpeaker, upload.providerSpeaker)) {
+          _markConflict(upload, stored);
+        }
+    }
+  }
+
+  void _markConflict(RecordUpload upload, StoredSpeakers? stored) {
+    upload.speakerConflict = true;
+    upload.storedSpeakers = stored;
+  }
+
+  /// Asks `/uploaded` whether an earlier transfer already stored the file.
+  /// `UPLOAD_MISSING` means it did not, and the file is sent.
+  Future<bool> _completedAlready(RecordUpload upload) async {
+    try {
+      await _uploaded(upload);
+      return true;
+    } on BackendFailure catch (failure) {
+      if (failure.code == 'CONFLICT') {
+        await _settleConflict(upload, failure);
+        return true;
+      }
+      if (failure.code != 'UPLOAD_MISSING') rethrow;
+      upload.transferStarted = false;
+      return false;
+    }
+  }
+
+  @override
+  Future<RecordEntry?> fetchRecord(String recordId) => _find(recordId);
+
+  @override
+  Future<void> completeUpload(
+    String recordId, {
+    Map<String, String?>? speakers,
+  }) async {
+    await _request(
+      'POST',
+      '/records/$recordId/uploaded',
+      body: speakers == null || speakers.isEmpty ? null : speakers,
+    );
+  }
+
+  /// `POST /records/{id}/uploaded`, with speakers chosen again if any.
+  ///
+  /// A speaker error (422 `SPEAKER_*`) means the server has the original and
+  /// read its speakers, so the record waits at the completion step: choosing
+  /// again calls `/uploaded` only, without sending the file again.
+  Future<void> _uploaded(RecordUpload upload) async {
+    final body = upload.uploadedJson(
+      includeSpeakers: policy.sendSpeakerSelection,
+    );
+    try {
+      await _request(
+        'POST',
+        '/records/${upload.id}/uploaded',
+        body: body.isEmpty ? null : body,
+      );
+    } on BackendFailure catch (failure) {
+      if (isSpeakerFailure(failure)) {
+        upload.stage = UploadStage.complete;
+        upload.transferStarted = false;
+      }
+      rethrow;
+    }
+  }
+
+  static const _recordMissing = BackendFailure(
+    BackendFailureKind.generic,
+    code: 'NOT_FOUND',
+    statusCode: 404,
+  );
+  static const _recordDeleting = BackendFailure(
+    BackendFailureKind.generic,
+    code: 'RECORD_DELETING',
+  );
+
+  /// The server could not process the record (`status: failed`). It is not a
+  /// finished upload, and the same record cannot be sent again.
+  static const _recordFailed = BackendFailure(
+    BackendFailureKind.generic,
+    code: 'RECORD_FAILED',
+  );
+
+  /// Storage still refuses after a renewed signature. Retrying the same
+  /// record reserves it again, and the session stays signed in.
+  BackendFailure _storageFailure(int? statusCode) => BackendFailure(
+    BackendFailureKind.generic,
+    code: 'STORAGE_REJECTED',
+    retryable: true,
+    statusCode: statusCode,
+  );
 }
