@@ -441,7 +441,9 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
         target: c.targetSpeaker,
         provider: c.providerSpeaker,
         locked: c.uploading || (c.attempt != null && !c.speakerRecovery),
-        sendSelection: c.service.policy.sendSpeakerSelection,
+        // Speakers chosen again for the server are sent either way.
+        sendSelection:
+            c.service.policy.sendSpeakerSelection || c.speakerRecovery,
         onTarget: c.selectTarget,
         onProvider: c.selectProvider,
       );

@@ -553,11 +553,12 @@ class ApiRecordService extends RecordService implements RecordApiClient {
 
   /// Reserves the record, or reserves it again with the same ID, which returns
   /// a fresh signed upload (or `upload: null` when the original is already
-  /// stored). A record that has moved past `uploading` is finished.
+  /// stored). A record that has moved past `uploading` is finished, and a
+  /// finished record is kept even when the user cancelled meanwhile: the
+  /// upload ends as done and the caller reports the late cancel.
   Future<void> _reserve(RecordUpload upload) async {
     RecordEntry? existing;
     if (upload.reservationRequested) existing = await _find(upload.id);
-    upload.cancelToken.throwIfCancelled();
     if (existing != null && existing.id != upload.id) {
       throw StateError('Record ID mismatch');
     }
@@ -570,6 +571,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       upload.stage = UploadStage.done;
       return;
     }
+    upload.cancelToken.throwIfCancelled();
     upload.reservationRequested = true;
     final response = await _request(
       'POST',
@@ -579,7 +581,6 @@ class ApiRecordService extends RecordService implements RecordApiClient {
         includeSpeakers: policy.sendSpeakerSelection,
       ),
     );
-    upload.cancelToken.throwIfCancelled();
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     final reserved = RecordEntry.fromJson(json);
     if (reserved.id != upload.id) throw StateError('Record ID mismatch');
@@ -587,21 +588,26 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       throw _recordDeleting;
     }
     if (reserved.status == RecordStatus.failed) throw _recordFailed;
+    if (reserved.status != RecordStatus.uploading) {
+      upload.stage = UploadStage.done;
+      return;
+    }
+    upload.cancelToken.throwIfCancelled();
     // Every reservation answer replaces the previous signature.
     final info = json['upload'];
     upload.originalStored = json.containsKey('upload') && info == null;
     upload.uploadTarget = info == null
         ? null
         : RecordUploadTarget.fromJson(info);
-    upload.stage = reserved.status == RecordStatus.uploading
-        ? UploadStage.transfer
-        : UploadStage.done;
+    upload.stage = UploadStage.transfer;
   }
 
-  /// Whether this upload states a speaker choice the stored record must hold.
+  /// Whether this upload states a speaker choice the stored record must hold:
+  /// speakers chosen again are always sent, the first choice only when the
+  /// policy sends it with the reservation.
   bool _choseSpeakers(RecordUpload upload) =>
-      policy.sendSpeakerSelection &&
-      (upload.targetSpeaker != null || upload.speakersChanged);
+      upload.speakersChanged ||
+      (policy.sendSpeakerSelection && upload.targetSpeaker != null);
 
   /// A record already past `uploading` keeps the speakers it was confirmed
   /// with; `/uploaded` never changes them. When they are not this upload's
@@ -698,9 +704,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   /// read its speakers, so the record waits at the completion step: choosing
   /// again calls `/uploaded` only, without sending the file again.
   Future<void> _uploaded(RecordUpload upload) async {
-    final body = upload.uploadedJson(
-      includeSpeakers: policy.sendSpeakerSelection,
-    );
+    final body = upload.uploadedJson();
     try {
       await _request(
         'POST',

@@ -448,6 +448,15 @@ class RecordController extends ChangeNotifier {
       await _runUpload(current);
       if (_disposed) return;
       uploadSucceeded = true;
+      // The record was finished before the cancel could stop it (for example
+      // by another request). A finished record is kept, so say so instead of
+      // a plain success or a cancel that did not happen.
+      if ((attempt ?? current).cancelToken.isCancelled) {
+        uploadNotice = [
+          '취소하기 전에 업로드가 끝나 기록이 저장됐어요. 필요 없으면 기록 목록에서 삭제해 주세요.',
+          ?uploadNotice,
+        ].join(' ');
+      }
       await refresh();
     } on UploadCancelled {
       if (_disposed) return;
