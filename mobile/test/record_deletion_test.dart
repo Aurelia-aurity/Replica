@@ -510,7 +510,7 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  test('API deletion request is not success and never invents account or retry endpoints', () async {
+  test('API deletion request is not success until its job completes', () async {
     final auth = ApiTestAuth();
     addTearDown(auth.dispose);
     await auth.signIn('preview.a@example.com', 'Replica123!');
@@ -558,7 +558,5 @@ void main() {
       'GET /deletion-jobs/job',
       'GET /deletion-jobs',
     ]);
-    expect(api.canDeleteAccount, isFalse);
-    expect(api.canRetryDeletion, isFalse);
   });
 }

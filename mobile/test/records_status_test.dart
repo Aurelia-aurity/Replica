@@ -357,7 +357,7 @@ void main() {
     );
   });
 
-  group('optional hooks the draft does not define', () {
+  group('optional hooks the contract does not define', () {
     ApiRecordService build(
       http.Client client,
       ApiTestAuth auth, {
@@ -380,16 +380,12 @@ void main() {
         auth,
       );
       expect(service.canRetryProcessing, isFalse);
-      expect(service.canRetryDeletion, isFalse);
-      expect(service.canDeleteAccount, isFalse);
       expect(service.canPlayOriginal, isFalse);
       expect(() => service.retryProcessing('r'), throwsUnsupportedError);
-      expect(() => service.deleteAccount(), throwsUnsupportedError);
       expect(() => service.originalAudio('r'), throwsUnsupportedError);
-      expect(
-        () => service.retryDeletion(_job('failed', ['storage'])),
-        throwsUnsupportedError,
-      );
+      // Deletion retry and account deletion are in the contract (#132).
+      expect(service.canRetryDeletion, isTrue);
+      expect(service.canDeleteAccount, isTrue);
     });
 
     test(
@@ -442,7 +438,7 @@ void main() {
     );
 
     test(
-      'agreed audio, deletion retry and account deletion are exposed',
+      'agreed original audio is exposed',
       () async {
         final auth = ApiTestAuth();
         addTearDown(auth.dispose);
@@ -455,22 +451,12 @@ void main() {
           extensions: RecordApiExtensions(
             originalAudio: (api, id) async =>
                 RecordAudioSource(url: Uri.parse('https://audio.invalid/$id')),
-            retryDeletion: (api, job) async => _job('running', job.remaining),
-            deleteAccount: (api) async =>
-                _job('pending', ['storage', 'auth'], type: 'account'),
           ),
         );
         expect(service.canPlayOriginal, isTrue);
-        expect(service.canRetryDeletion, isTrue);
-        expect(service.canDeleteAccount, isTrue);
         expect(
           (await service.originalAudio('r1')).url.toString(),
           'https://audio.invalid/r1',
-        );
-        expect((await service.deleteAccount()).targetType, 'account');
-        expect(
-          (await service.retryDeletion(_job('failed', ['storage']))).status,
-          'running',
         );
       },
     );

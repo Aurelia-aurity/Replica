@@ -144,15 +144,7 @@ class _RecordsPanelState extends State<RecordsPanel> {
                               ? '계정 삭제'
                               : '${deletion.label ?? '기록'} 삭제 요청',
                         ),
-                        subtitle: Text(
-                          deletion.complete
-                              ? '삭제 완료'
-                              : deletion.job?.failed == true
-                              ? '일부 삭제 실패${deletion.job!.remaining.isEmpty ? '' : ' · 남은 항목: ${deletion.job!.remainingLabel}'}'
-                              : deletion.job?.remaining.isNotEmpty == true
-                              ? '삭제 진행 중 · 남은 항목: ${deletion.job!.remainingLabel}'
-                              : '삭제 상태 확인 필요',
-                        ),
+                        subtitle: Text(deletion.statusLabel),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () async {
                           final complete = await showDeletionSheet(
