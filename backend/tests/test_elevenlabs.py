@@ -81,6 +81,31 @@ def test_stt_failures_become_a_provider_error_without_the_response_body(status, 
     assert "비밀" not in caplog.text and KEY not in caplog.text
 
 
+def test_an_authentication_error_sent_as_400_is_classified_as_auth_for_stt_and_tts(caplog):
+    body = {"detail": {"type": "authentication_error", "code": "invalid_api_key", "message": "비밀 사정 " + KEY}}
+
+    def handler(request):
+        return httpx.Response(400, json=body)
+
+    with caplog.at_level(logging.DEBUG):
+        for call in (stt_client(handler).transcribe(b"a", "a.wav", None), tts_client(handler).synthesize("hi")):
+            with pytest.raises(SpeechProviderError) as err:
+                run(call)
+            assert (err.value.kind, err.value.status) == ("auth", 400)
+            assert KEY not in str(err.value) and "비밀" not in str(err.value)
+    assert KEY not in caplog.text and "비밀" not in caplog.text
+
+
+@pytest.mark.parametrize("payload", [
+    b"not json", b"[]", b"{}", b'{"detail": "text"}', b'{"detail": [{"type": "authentication_error"}]}',
+    b'{"detail": {"type": "validation_error"}}',
+])
+def test_any_other_400_stays_an_invalid_request(payload):
+    with pytest.raises(SpeechProviderError) as err:
+        run(tts_client(lambda r: httpx.Response(400, content=payload)).synthesize("hi"))
+    assert err.value.kind == "invalid_request"
+
+
 @pytest.mark.parametrize("payload", [b"not json", b"{}", b'{"text": 5}', b'{"text": null}', b"[]"])
 def test_stt_response_without_a_text_string_is_a_bad_response(payload):
     with pytest.raises(SpeechProviderError) as err:

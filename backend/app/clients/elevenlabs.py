@@ -3,7 +3,7 @@
 공식 API 문서 기준(2026-12-01 확인):
 - STT: `POST /v1/speech-to-text` (multipart `model_id`, `file`, `language_code`), 응답 JSON의 `text`.
 - TTS: `POST /v1/text-to-speech/{voice_id}?output_format=...` (JSON `text`, `model_id`, `language_code`), 응답은 음성 본문.
-- 인증: `xi-api-key` 헤더.
+- 인증: `xi-api-key` 헤더. 키 대신 키 ID를 보내면 400(`detail.type = authentication_error`)이 온다(2026-12-03 실제 호출).
 - 한국어: Flash v2(`eleven_flash_v2`)는 영어 전용이고, Flash v2.5(`eleven_flash_v2_5`)가 한국어를 지원한다.
   그래서 TTS 기본 모델은 `eleven_flash_v2_5`다.
 
@@ -41,9 +41,17 @@ def audio_format_of(output_format: str) -> str:
     return _FORMAT_BY_CODEC[codec]
 
 
+def _is_authentication_error(res: httpx.Response) -> bool:
+    """ElevenLabs는 일부 인증 실패(예: 키 대신 키 ID를 보냄)를 400으로 돌려준다. 오류 종류(`detail.type`)만 읽는다."""
+    try:
+        return res.json()["detail"]["type"] == "authentication_error"
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def _failure(res: httpx.Response) -> SpeechProviderError:
     status = res.status_code
-    if status in (401, 403):
+    if status in (401, 403) or (status == 400 and _is_authentication_error(res)):
         kind = "auth"
     elif status == 429:
         kind = "rate_limited"
