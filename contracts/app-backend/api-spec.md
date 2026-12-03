@@ -39,7 +39,7 @@
 | POST | [`/chat/turns/{turn_id}/tts`](#a-turn-tts) | 완료된 답변을 음성으로 합성·재시도 | 구현 | baseline · #7, UC-02 ("원하면 음성 재생") |
 | POST | [`/personas`](#a-persona-create) | 대화 상대 생성 | 구현 | baseline~고도화 1 · 전용 이슈 없음 (DB 문서의 대화 상대 함수) |
 | GET | [`/personas · /personas/{persona_id}`](#a-persona-get) | 대화 상대 목록·상세 | 구현 | baseline~고도화 1 · 전용 이슈 없음 (DB 문서의 대화 상대 함수) |
-| PATCH | [`/personas/{persona_id}`](#a-persona-patch) | 대화 상대 이름·호칭 수정 | 구현(작업 브랜치) | 고도화 1 · #74 |
+| PATCH | [`/personas/{persona_id}`](#a-persona-patch) | 대화 상대 이름·호칭 수정 | 구현 | 고도화 1 · #74 |
 | POST | [`/sessions`](#a-session-create) | 대화방 생성 | 구현 | baseline · #5, #6 |
 | GET | [`/sessions · /sessions/{session_id}`](#a-session-get) | 대화 이력 목록·상세 | 구현 | 고도화 2 · #12 |
 | GET | [`/sessions/{session_id}/turns`](#a-turns) | 대화방의 턴 목록 | 구현 | 고도화 2 · #12 |
@@ -435,7 +435,7 @@ TTS 호출이 실패하면 백엔드가 한 요청 안에서 자동으로 다시
 
 <a id="a-persona-patch"></a>
 
-#### `PATCH /personas/{persona_id}` (구현: 작업 브랜치) — 대화 상대 이름·호칭 수정
+#### `PATCH /personas/{persona_id}` (구현) — 대화 상대 이름·호칭 수정
 
 | 항목 | 내용 |
 |---|---|
