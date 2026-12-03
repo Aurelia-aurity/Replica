@@ -336,6 +336,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     _confirming = true;
     final confirmed = await showDialog<bool>(
       context: context,
+      // Keep the dialog in the account's navigation tree so it closes with
+      // that tree when the session ends.
+      useRootNavigator: false,
       builder: (context) => AlertDialog(
         title: const Text('대화를 삭제할까요?'),
         content: Text(

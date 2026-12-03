@@ -243,6 +243,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       try {
         await showDialog<void>(
           context: context,
+          // Keep the dialog in the account's navigation tree so it closes
+          // with that tree when the session ends.
+          useRootNavigator: false,
           builder: (context) => AlertDialog(
             title: const Text('합성한 목소리예요'),
             content: const Text(
@@ -266,6 +269,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       final accepted = await showDialog<bool>(
         context: context,
+        useRootNavigator: false,
         builder: (context) => AlertDialog(
           title: const Text('합성한 목소리예요'),
           content: const Text('이 답변은 AI가 합성한 음성으로 재생돼요. 실제 인물이 말한 녹음이 아니에요.'),
