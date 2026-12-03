@@ -1,5 +1,6 @@
 """GPU-free real HTTP checks, with event-controlled generation and tokenization."""
 from http.client import HTTPConnection
+from functools import partial
 import importlib.util
 import io
 import json
@@ -70,9 +71,10 @@ class ServerTests(unittest.TestCase):
         auth.assert_not_called()
 
     def test_auth_before_parse_without_id_extraction(self):
-        for status in (401, 403):
+        for status, auth in ((401, partial(server.allow_service, token="SYNTHETIC_BASELINE")),
+                             (403, Mock(return_value=403))):
             with self.subTest(status=status), serving(
-                    server.Service(auth=lambda headers: status)) as port:
+                    server.Service(auth=auth)) as port:
                 with patch.object(server.json, "loads", wraps=json.loads) as loads:
                     # Don't wrap the client-side decoder in this process.
                     c = HTTPConnection("127.0.0.1", port, timeout=5)

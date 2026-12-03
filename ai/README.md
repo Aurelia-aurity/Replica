@@ -241,8 +241,12 @@ This stdlib-only harness starts and stops its own loopback HTTP server with
 tokenizer, model and CUDA doubles. It checks three synthetic persona calls
 (evidence, no evidence, history), response/profile IDs, evidence subsets and the
 model label. Each case sends once. It is not production backend integration or
-school-GPU verification. The auth hook remains undecided; `/readyz` currently
-does not invoke it. `test_persona_call_auth.py` and `test_persona_call_faults.py`
+school-GPU verification. The server uses a single fixed `Authorization: Bearer`
+token when `REPLICA_SERVICE_TOKEN` is set. If the variable is unset, requests
+are allowed without authentication; an empty or whitespace-only setting
+prevents startup. Missing, malformed or mismatched credentials return
+`401 SERVICE_UNAUTHENTICATED`. `/readyz` and `/healthz` do not require
+authentication. `test_persona_call_auth.py` and `test_persona_call_faults.py`
 cover auth ordering, private logs, shared slots and disconnect/504 recovery.
 
 `src/server.py`는 표준 라이브러리 `ThreadingHTTPServer`로 `POST /v1/baseline/generate`를 제공합니다. `src/inference.py`가 이력 축소와 생성을 맡으며 CLI의 환경 검사·로더를 재사용합니다. 새 런타임 의존성은 없습니다.
@@ -277,9 +281,9 @@ cover auth ordering, private logs, shared slots and disconnect/504 recovery.
 - 한 인스턴스에서 생성은 한 건만 실행하고 대기열은 없습니다. 하나의 lock으로 ID·슬롯을 확인하고 예약/반환합니다. 실행 중 같은 ID는 409, 다른 ID는 429입니다. 연결 종료나 504가 나도 실제 계산과 CUDA 동기화가 끝나기 전에는 ID·슬롯을 반환하지 않습니다. 종료한 ID의 영속 중복 방지나 결과 재조회는 제공하지 않습니다.
 - 빈 출력·공백 출력·추론 예외는 안전한 500 `INFERENCE_FAILED`입니다. 성공은 `ai_generated: true`, `finish_reason: stop|length`와 context를 반환합니다. 애플리케이션 로그에는 ID·상태·소요시간·토큰 수만 남기며 원문·예외를 출력하지 않습니다.
 
-### 미정인 인증·마감과 준비 상태
+### 서비스 인증·추론 마감·준비 상태
 
-서비스 인증은 **보류**입니다. `server.allow_service(headers)`는 기본 허용이며, 나중에 인증 방식이 정해지면 이 지점에서 `None`(허용), 401, 403을 반환합니다. 훅은 원시 크기 검사 뒤, 본문 파싱 전에 호출하며 인증 거부에서는 ID를 읽으려고 본문을 파싱하지 않습니다. 서버 주소는 `127.0.0.1`로 고정되어 있고 외부 바인딩 옵션은 없습니다.
+AI 서버를 시작할 때 `REPLICA_SERVICE_TOKEN`에 고정 토큰을 설정하면 생성·분석 POST 요청에 `Authorization: Bearer <토큰>`이 필요합니다. 백엔드가 보내는 `LLM_SERVER_TOKEN`과 같은 값을 사용하세요. 헤더가 없거나 형식 또는 토큰이 일치하지 않으면 `401 SERVICE_UNAUTHENTICATED`를 반환합니다. 환경변수가 아예 없으면 인증 없이 허용하고, 빈 문자열이나 공백만 있는 값으로 설정하면 서버가 시작하지 않습니다. 서버는 시작 시 인증이 켜졌는지 한 줄로 기록하며 토큰 값은 남기지 않습니다. 인증은 원시 본문 크기 검사 뒤, 본문 읽기와 JSON 파싱 전에 수행합니다. `/healthz`와 `/readyz`에는 인증이 필요하지 않으며, 서버는 `127.0.0.1`에만 바인딩합니다.
 
 추론 마감 수치는 합의되지 않았습니다. `--deadline-seconds`는 선택적 양수 설정이며 기본값은 미설정입니다. 지정하면 수락한 생성 작업의 완료 대기에 적용하고, 504 후에도 계산은 계속됩니다. smoke의 `--timeout`은 클라이언트 대기 제한일 뿐 GPU 취소가 아닙니다. 전송 실패 결과는 UNKNOWN이며 자동 재시도하지 않습니다.
 

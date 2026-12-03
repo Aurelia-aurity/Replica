@@ -2,6 +2,7 @@
 import json
 import logging
 import time
+from functools import partial
 from typing import Final
 
 import baseline
@@ -115,18 +116,26 @@ def main(argv=None) -> int:
             raise ValueError
         if args.enable_profile_analysis != (args.profile_output_tokens is not None):
             raise ValueError
+        service_token = baseline.os.environ.get("REPLICA_SERVICE_TOKEN")
+        if service_token is not None and not service_token.strip():
+            LOGGER.error("REPLICA_SERVICE_TOKEN must not be empty or whitespace-only; unset it to disable service auth")
+            return 1
         settings = baseline.read_settings(args.config, "startup", args.model_path)
         if settings["model_id"] is None:
             raise ValueError
         config = (ProfileConfig(settings["model_id"], args.profile_output_tokens)
                   if args.enable_profile_analysis else None)
-        service = Service(deadline_seconds=args.deadline_seconds, profile_config=config)
+        service = Service(
+            deadline_seconds=args.deadline_seconds, profile_config=config,
+            auth=partial(allow_service, token=service_token),
+        )
         baseline.os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
         baseline.os.environ["TQDM_DISABLE"] = "1"
         logging.basicConfig(level=logging.INFO, format="%(message)s")
         for handler in logging.getLogger().handlers:
             handler.addFilter(lambda record: record.name == LOGGER.name)
         with Server(args.port, service) as server:
+            LOGGER.info("service_auth=%s", "disabled" if service_token is None else "enabled")
             service.start_loading(
                 lambda: Inference(settings, args.context_limit),
                 persona_model_name=settings["model_id"] if args.mode == "persona" else None)
