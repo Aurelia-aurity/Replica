@@ -16,6 +16,7 @@ import '../records/api_record_service.dart';
 import '../records/http_record_transport.dart';
 import '../records/record_models.dart';
 import '../records/record_service.dart';
+import '../settings/consent_history.dart';
 import 'auth_screen.dart';
 import 'auth_service.dart';
 import 'preview_auth_service.dart';
@@ -220,6 +221,16 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                     _accountDeletedFor(records, generation),
                 history: _conversationService(),
                 personas: _personaController(),
+                // A preview login lists its own preview records instead.
+                consentHistory: widget.auth.isPreview
+                    ? null
+                    : ApiConsentHistoryService(
+                        ApiClient(
+                          backend: BackendService(widget.auth),
+                          baseUrl: AppConfig.fromEnvironment().backendBaseUrl,
+                          client: _client,
+                        ),
+                      ),
                 accountEmail: widget.auth.identity!.email,
                 accountCreatedAt: widget.auth.identity!.createdAt,
                 onSignOut: widget.auth.signOut,

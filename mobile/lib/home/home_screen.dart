@@ -15,6 +15,7 @@ import '../records/record_service.dart';
 import '../records/record_upload_screen.dart';
 import '../records/records_panel.dart';
 import '../records/deletion_sheet.dart';
+import '../settings/consent_history.dart';
 import '../settings/settings_screen.dart';
 import '../shared/conversation_widgets.dart';
 
@@ -30,9 +31,14 @@ class HomeScreen extends StatefulWidget {
     this.recordServiceFor,
     this.accountDeletedFor,
     this.recordPicker = pickRecordFile,
+    this.consentHistory,
   });
   final ConversationService history;
   final PersonaController personas;
+
+  /// The account's records with their consent for SC-12. When null, the
+  /// preview records this login holds on the device are listed.
+  final ConsentHistoryService? consentHistory;
 
   /// Record service bound to one partner (`persona_id`), or to the account
   /// alone when [personaId] is null (account deletion before any partner
@@ -135,6 +141,29 @@ class _HomeScreenState extends State<HomeScreen> {
           onAccountDeleted: widget.accountDeletedFor?.call(service),
         );
       });
+
+  /// Preview records of every partner of this login with the consent they
+  /// were uploaded with, newest first. A preview record is created at its
+  /// consent time; nothing is sent.
+  late final _previewConsents = PreviewConsentHistoryService(() async {
+    final records = <ConsentRecord>[];
+    for (final MapEntry(key: personaId, value: controller)
+        in _recordControllers.entries.toList()) {
+      final service = controller.service;
+      if (personaId == _accountScope || !service.isPreview) continue;
+      for (final entry in await service.list()) {
+        records.add(
+          ConsentRecord(
+            id: entry.id,
+            name: entry.name,
+            createdAt: entry.createdAt,
+            consentAt: entry.createdAt,
+          ),
+        );
+      }
+    }
+    return records..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  });
 
   /// Records of the current partner, or of the account alone while there is
   /// none.
@@ -470,6 +499,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onOpenSpeechProfile: _openSpeechProfile,
         onDeleteAccount: _accountDeletionOffered ? _deleteAccount : null,
         onExpireSession: widget.onExpireSession,
+        consentHistory: widget.consentHistory ?? _previewConsents,
         bottomNavigationBar: _navigation(),
       );
     }
