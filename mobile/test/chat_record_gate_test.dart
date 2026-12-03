@@ -54,6 +54,8 @@ Map<String, Object?> _version(String recordId, String status) => {
 
 void main() {
   group('ApiRecordService.hasConfirmedRecord', () {
+    late List<String> lookedUp;
+
     Future<ApiRecordService> api(
       List<Map<String, Object?>> records, {
       Map<String, Object> versions = const {},
@@ -62,12 +64,14 @@ void main() {
       final auth = ApiTestAuth();
       addTearDown(auth.dispose);
       await auth.signIn('preview.a@example.com', 'Replica123!');
+      lookedUp = [];
       final client = MockClient((request) async {
         if (request.url.path == '/records') {
           if (failList) return http.Response('{}', 500);
           return http.Response(jsonEncode({'items': records}), 200);
         }
         final id = request.url.pathSegments[1];
+        lookedUp.add(id);
         final version = versions[id];
         if (version is int) return http.Response('{}', version);
         return http.Response(
@@ -140,6 +144,23 @@ void main() {
         versions: {'a': 500},
       );
       expect(await service.hasConfirmedRecord(), isTrue);
+    });
+
+    test('stops looking up once a record is confirmed', () async {
+      final text = await api([
+        _record('a', 'audio', 'ready'),
+        _record('t', 'text', 'uploaded'),
+      ]);
+      expect(await text.hasConfirmedRecord(), isTrue);
+      expect(lookedUp, isEmpty);
+
+      final audio = await api(
+        [for (var i = 0; i < 9; i++) _record('a$i', 'audio', 'ready')],
+        versions: {'a1': _version('a1', 'confirmed')},
+      );
+      expect(await audio.hasConfirmedRecord(), isTrue);
+      // Only the first group of four.
+      expect(lookedUp, ['a0', 'a1', 'a2', 'a3']);
     });
 
     test('a failed list is not taken for no records', () async {
@@ -269,6 +290,53 @@ void main() {
       await tester.tap(find.text('다시 시도'));
       await tester.pumpAndSettle();
       expect(find.text('어떤 방식으로 대화할까요?'), findsOneWidget);
+    });
+
+    testWidgets('the retry notice closes when its tab is left', (tester) async {
+      final history = _AccountHistory();
+      final records = _GateRecords(() async => throw StateError('offline'));
+      await pumpHome(tester, history, records);
+
+      // History tab: leaving it removes the retry of a screen that is gone.
+      await openHistoryTab(tester);
+      await tester.tap(find.text('새 대화').first);
+      await tester.pumpAndSettle();
+      expect(find.text(recordCheckFailedNotice), findsOneWidget);
+      await tester.tap(find.text('홈').last);
+      await tester.pumpAndSettle();
+      expect(find.text(recordCheckFailedNotice), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // Home card: likewise once the records tab is opened.
+      await tester.tap(find.text('텍스트로 대화'));
+      await tester.pumpAndSettle();
+      expect(find.text(recordCheckFailedNotice), findsOneWidget);
+      await tester.tap(find.text('기록').last);
+      await tester.pumpAndSettle();
+      expect(find.text(recordCheckFailedNotice), findsNothing);
+      expect(records.checks, 2);
+      expect(history.creates, 0);
+    });
+
+    testWidgets('a conversation retry after leaving the history tab is safe', (
+      tester,
+    ) async {
+      final history = _AccountHistory()
+        ..items = [conversation()]
+        ..failGet = true;
+      await pumpHome(tester, history, _GateRecords(() async => true));
+      await openHistoryTab(tester);
+      await tester.tap(find.text(conversation().firstQuestion).first);
+      await tester.pumpAndSettle();
+      expect(find.text('대화를 불러오지 못했어요.'), findsOneWidget);
+      await tester.tap(find.text('홈').last);
+      await tester.pumpAndSettle();
+      // This notice stays across tabs; its retry must not reach the
+      // history screen that is gone.
+      expect(find.text('다시 시도'), findsOneWidget);
+      await tester.tap(find.text('다시 시도'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('a confirmed record starts as before', (tester) async {

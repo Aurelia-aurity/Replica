@@ -226,6 +226,7 @@ class HistoryScreen extends StatefulWidget {
     this.hasConfirmedRecord,
     this.onShowRecords,
     this.onGoHome,
+    this.onRecordCheckFailed,
   });
   final ConversationService service;
   final Widget? bottomNavigationBar;
@@ -239,6 +240,10 @@ class HistoryScreen extends StatefulWidget {
 
   /// Opens the home tab (취소 on [noConfirmedRecordNotice]).
   final VoidCallback? onGoHome;
+
+  /// Shows [recordCheckFailedNotice] with a retry, so the home screen can
+  /// close it when this tab is left. Null shows it here.
+  final void Function(VoidCallback retry)? onRecordCheckFailed;
 
   /// Partner picked on the home card. New conversations are started with it.
   /// Null while there is no partner (or it is not loaded): nothing can be
@@ -315,8 +320,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
             hasConfirmedRecord: () => hasConfirmedRecord(persona),
             onShowRecords: () => widget.onShowRecords?.call(),
             onCancel: () => widget.onGoHome?.call(),
-            onCheckFailed: () =>
-                _notice(recordCheckFailedNotice, retry: _start),
+            onCheckFailed: () {
+              // This screen is gone once its tab is left.
+              void retry() {
+                if (mounted) _start();
+              }
+
+              final show = widget.onRecordCheckFailed;
+              show != null
+                  ? show(retry)
+                  : _notice(recordCheckFailedNotice, retry: retry);
+            },
           )) {
         return;
       }
@@ -398,7 +412,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
       if (mounted) await _load();
     } catch (_) {
-      if (mounted) _notice('대화를 불러오지 못했어요.', retry: () => _open(item));
+      if (mounted) {
+        _notice(
+          '대화를 불러오지 못했어요.',
+          // The notice can outlive this screen (another tab).
+          retry: () {
+            if (mounted) _open(item);
+          },
+        );
+      }
     } finally {
       if (mounted) setState(() => _opening = null);
     }

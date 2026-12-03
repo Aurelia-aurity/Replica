@@ -184,19 +184,36 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _noticeWithRetry(String text, VoidCallback retry) {
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
+  /// The [recordCheckFailedNotice] on screen, null once it closed. Its retry
+  /// belongs to the tab it was shown on, so it is closed when the tab changes.
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _recordCheckNotice;
+
+  /// Shows [recordCheckFailedNotice] for the home card or the history tab;
+  /// [retry] starts the new conversation again.
+  void _recordCheckFailed(VoidCallback retry) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
+    final notice = messenger.showSnackBar(
       SnackBar(
-        content: Text(text),
+        content: const Text(recordCheckFailedNotice),
         action: SnackBarAction(label: '다시 시도', onPressed: retry),
       ),
     );
+    _recordCheckNotice = notice;
+    notice.closed.then((_) {
+      if (identical(_recordCheckNotice, notice)) _recordCheckNotice = null;
+    });
   }
 
   /// Shows tab [index]. Call inside `setState`.
   void _showTab(int index) {
-    if (index != _tab) _view++;
+    if (index != _tab) {
+      _view++;
+      if (_recordCheckNotice != null) {
+        _recordCheckNotice = null;
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      }
+    }
     _tab = index;
   }
 
@@ -324,10 +341,13 @@ class _HomeScreenState extends State<HomeScreen> {
           hasConfirmedRecord: () => _hasConfirmedRecord(persona),
           onShowRecords: _showRecords,
           onCancel: _goHome,
-          onCheckFailed: () => _noticeWithRetry(
-            recordCheckFailedNotice,
-            () => _start(voice: voice),
-          ),
+          onCheckFailed: () {
+            // Not for a home tab the user already left.
+            if (_tab != 0 || _view != view) return;
+            _recordCheckFailed(() {
+              if (mounted && _tab == 0) _start(voice: voice);
+            });
+          },
         );
         // Not if the user left the home tab while the records were checked.
         if (!allowed || !mounted || _tab != 0 || _view != view) return;
@@ -535,6 +555,7 @@ class _HomeScreenState extends State<HomeScreen> {
         hasConfirmedRecord: _checksRecords ? _hasConfirmedRecord : null,
         onShowRecords: _showRecords,
         onGoHome: _goHome,
+        onRecordCheckFailed: _recordCheckFailed,
         bottomNavigationBar: _navigation(),
       );
     }
