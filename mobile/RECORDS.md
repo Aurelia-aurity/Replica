@@ -83,7 +83,7 @@ SC-03~SC-06 화면기획서(`레플리카 화면 기획서_ver.2`)와 2026-10-13
 
 ## API 연결
 
-실제 로그인에서는 `AuthGate`가 대화 상대마다 `ApiRecordService`를 만듭니다(`defaultRecordService`). 로그인의 인증 서비스, 대화·대화 상대 어댑터와 같은 HTTP 클라이언트(로그아웃·계정 전환 때 닫음), `BACKEND_BASE_URL`, 고른 상대 ID, `RecordPolicy.contract`(계약 한도 25 MiB = 26,214,400바이트)와 `HttpRecordFileTransport`를 씁니다. `RecordPolicy.contract`의 동의 버전 `records-personalization-v1`은 앱이 붙인 임시 값이며, 안내 문구와 버전은 #103에서 확정합니다. 대화 상대가 없을 때(`null`, 계정 전용 삭제)는 `DELETE /account`가 미정이라 미리보기 서비스를 두고, 실제 계정에서는 계정 삭제를 시작하지 않습니다. 대화 상대가 있으면 `ApiRecordService`가 계정 삭제를 지원하지 않으므로(`canDeleteAccount == false`) 삭제 범위와 미지원 안내만 보여 주고 요청을 보내지 않습니다. 더미 인증은 계속 합성 미리보기를 씁니다. 테스트·미리보기는 `ReplicaApp.recordServiceFactory`로 대화 상대 id(계정 전용은 `null`)마다 다른 서비스를 넣을 수 있고, 이때 HTTP 클라이언트의 생성·해제는 주입한 쪽에서 관리합니다. 백엔드 기록 API(PR #128)는 병합됐고 Storage 버킷 `replica-records`도 있습니다(PR #128에서 DB 담당이 개발 환경으로 확인). 다만 이 앱으로 실제 서버에 올려 보는 통합 검증은 아직 하지 않았습니다. 백엔드에 아직 없는 전사문·삭제 API를 부르는 화면은 실패와 재시도를 보여 주는 것이 정상입니다.
+실제 로그인에서는 `AuthGate`가 대화 상대마다 `ApiRecordService`를 만듭니다(`defaultRecordService`). 로그인의 인증 서비스, 대화·대화 상대 어댑터와 같은 HTTP 클라이언트(로그아웃·계정 전환 때 닫음), `BACKEND_BASE_URL`, 고른 상대 ID, `RecordPolicy.contract`(계약 한도 25 MiB = 26,214,400바이트)와 `HttpRecordFileTransport`를 씁니다. `RecordPolicy.contract`의 동의 버전 `records-personalization-v1`은 앱이 붙인 임시 값이며, 안내 문구와 버전은 #103에서 확정합니다. 대화 상대가 없을 때(`null`)는 계정 범위의 `ApiRecordService`(`personaId == null`)를 만들어 계정 삭제(`DELETE /account`)와 삭제 작업 조회만 하고, 목록·업로드는 하지 않습니다. 대화 상대가 있으면 그 상대의 `ApiRecordService`로 같은 요청을 보냅니다([SC06.md](SC06.md)). 더미 인증은 계속 합성 미리보기를 씁니다. 테스트·미리보기는 `ReplicaApp.recordServiceFactory`로 대화 상대 id(계정 전용은 `null`)마다 다른 서비스를 넣을 수 있고, 이때 HTTP 클라이언트의 생성·해제는 주입한 쪽에서 관리합니다. 백엔드 기록 API(PR #128)는 병합됐고 Storage 버킷 `replica-records`도 있습니다(PR #128에서 DB 담당이 개발 환경으로 확인). 다만 이 앱으로 실제 서버에 올려 보는 통합 검증은 아직 하지 않았습니다. 백엔드에 아직 없는 전사문·삭제 API를 부르는 화면은 실패와 재시도를 보여 주는 것이 정상입니다.
 
 | 단계 | 계약에 따른 동작 |
 | --- | --- |
@@ -98,12 +98,12 @@ SC-03~SC-06 화면기획서(`레플리카 화면 기획서_ver.2`)와 2026-10-13
 | 삭제 상태 안내 | `DELETE`의 202는 삭제 작업 접수일 뿐이라, `status: completed`이고 `remaining_steps`가 빈 경우에만 ‘삭제했어요’로 안내함. `pending`·`running`은 ‘삭제를 요청했고 진행 중’, `failed`는 ‘일부 자료를 지우지 못했어요’, 작업을 확인하지 못하면 ‘삭제 상태를 확인하지 못했어요’로 구분함(크기 불일치 복구 안내 포함) |
 | 목록 | `GET /records?persona_id=...&limit=100&offset=...`, 페이지를 이어 읽고 ID 중복과 `deleting` 제외 |
 | 전사 | `GET /records/{id}/text-versions`, `PATCH /text-versions/{id}`(`expected_updated_at`), `POST /text-versions/{id}/confirm` |
-| 삭제 | `DELETE /records/{id}` → `GET /deletion-jobs[/{id}]` |
+| 삭제 | `DELETE /records/{id}` → `GET /deletion-jobs[/{id}]`, 실패 작업은 `POST /deletion-jobs/{id}/retry`, 계정은 `DELETE /account` |
 | 인증·오류 | 요청마다 인증 헤더 획득, 30초 타임아웃, 기존 `BackendService`의 401 세션 해제·이전 세션 결과 폐기. 서버 원문은 화면에 노출하지 않음 |
 
 ### 삭제 API가 아직 없는 동안
 
-백엔드에 `DELETE /records/{id}`와 `/deletion-jobs`가 아직 없습니다(#123, #132). 지금 서버는 `DELETE /records/{id}`에 405 `METHOD_NOT_ALLOWED`, `/deletion-jobs`에 404 `NOT_FOUND`로 답하므로(둘 다 `retryable: false`), 실제 로그인에서 임시 기록을 지우는 흐름은 모두 삭제 요청 단계에서 멈춥니다.
+백엔드에 `DELETE /records/{id}`와 `/deletion-jobs`가 아직 없습니다(#123, #132). 앱은 #132의 계약에 맞춰 두었으므로(2026-12-04, [SC06.md](SC06.md)) #132가 병합되면 아래 상태는 사라집니다. 지금 서버는 `DELETE /records/{id}`에 405 `METHOD_NOT_ALLOWED`, `/deletion-jobs`에 404 `NOT_FOUND`로 답하므로(둘 다 `retryable: false`), 실제 로그인에서 임시 기록을 지우는 흐름은 모두 삭제 요청 단계에서 멈춥니다.
 
 | 흐름 | 지금 보이는 결과 |
 | --- | --- |
@@ -126,9 +126,7 @@ SC-03~SC-06 화면기획서(`레플리카 화면 기획서_ver.2`)와 2026-10-13
 | 훅 | 켜지는 기능 |
 | --- | --- |
 | `retryProcessing` | 실패한 전사 다시 시도(SC-03·SC-05) |
-| `retryDeletion` | 부분 실패한 삭제 작업 재개 |
 | `originalAudio` | 원본 음성 재생 위치(SC-05) |
-| `deleteAccount` | 계정 전체 삭제 요청 |
 
 ## 서버와 합의가 필요한 항목
 
@@ -144,8 +142,8 @@ SC-03~SC-06 화면기획서(`레플리카 화면 기획서_ver.2`)와 2026-10-13
 | 화자·제공자 | 예약 요청에 `target_speaker`를 보내고, 화자가 2명 이상이면 `provider_speaker`도 보냄(`sendSpeakerSelection` 기본 켬) | 계약: 예약 요청의 두 필드, 1인 화자는 `target_speaker`만. `/uploaded`의 422 `SPEAKER_*`는 `error.speakers`로 다시 골라 재호출함. 목록의 `error_code: speaker_*` 기록은 ‘확인 필요’로 표시하고 눌러서 이어 감(SC-03). PR #128의 예약 요청 형식에 두 필드가 있음. 실제 서버 저장은 통합 검증에서 확인 |
 | 기록별 반영 증거 | 사용자 요청의 임시 기준으로 업로드·전사 확정 저장 성공을 반영됨으로 표시 | 계약: 기록 객체의 `reflection_status`(`none`·`pending`·`reflected`·`failed`)가 제안으로 들어감. 서버가 아직 주지 않아(#122) 앱은 연결 전 |
 | 확정 여부 | 기록마다 텍스트 버전 조회 | 계약에 없음. 제안: 기록 객체에 확정 시각 포함 |
-| 삭제 작업 재개 | ‘상태 다시 확인’만 | 계약에 없음. 제안: worker 재개 API |
-| 계정 삭제 | 실제 어댑터에서 요청 비활성 | 계약: `DELETE /account`는 미정. 제안: 요청·응답 규격과 삭제 worker |
+| 삭제 작업 재개 | ‘다시 시도’로 `POST /deletion-jobs/{id}/retry` | 계약(#132): 같은 작업 ID로 재개. 남은 일: #132 병합 뒤 실서버 확인 |
+| 계정 삭제 | `DELETE /account`, 401 `ACCOUNT_DELETED`·`ACCOUNT_DELETION_INCOMPLETE`로 완료 판정 | 계약(#132). 남은 일: #132 병합 뒤 실서버 확인 |
 | 음성 길이 | 표시 안 함 | 계약에 없음. 제안: 기록 객체에 `duration_seconds` |
 
 ## 검증
