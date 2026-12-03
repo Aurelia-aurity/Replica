@@ -323,7 +323,35 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   });
 
   @override
-  Future<List<RecordEntry>> list() async {
+  Future<List<RecordEntry>> list() async =>
+      _withConfirmation(await _listRecords());
+
+  /// Stops at the first confirmed record: a stored text record needs no
+  /// lookup, and ready records are looked up only until one is confirmed.
+  /// A lookup that failed leaves its record unconfirmed in [list]; here it
+  /// means the answer is unknown unless another record is confirmed.
+  @override
+  Future<bool> hasConfirmedRecord() async {
+    final records = await _listRecords();
+    if (records.any((record) => record.confirmed)) return true;
+    final lookups = records
+        .where((r) => r.status == RecordStatus.ready)
+        .toList();
+    var unchecked = false;
+    for (var i = 0; i < lookups.length; i += 4) {
+      final results = await Future.wait([
+        for (final record in lookups.skip(i).take(4)) _confirmation(record),
+      ]);
+      if (results.any((r) => r.confirmedAt != null)) return true;
+      if (results.any((r) => !r.checked)) unchecked = true;
+    }
+    if (unchecked) throw const RecordCheckIncomplete();
+    return false;
+  }
+
+  /// The partner's records as the server lists them, without the
+  /// confirmation of their transcripts.
+  Future<List<RecordEntry>> _listRecords() async {
     final records = <String, RecordEntry>{};
     for (var offset = 0; ; offset += 100) {
       final response = await _request(
@@ -339,7 +367,29 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       }
       if (items.length < 100) break;
     }
-    return _withConfirmation(records.values.toList());
+    return records.values.toList();
+  }
+
+  /// When [record]'s latest transcript was confirmed (null when it is not);
+  /// `checked` is false when the lookup failed.
+  Future<({DateTime? confirmedAt, bool checked})> _confirmation(
+    RecordEntry record,
+  ) async {
+    try {
+      final versions = await _versions(record.id);
+      final latest = versions.isEmpty ? null : versions.first;
+      return (
+        confirmedAt: latest != null && latest.status == 'confirmed'
+            ? latest.confirmedAt ?? latest.updatedAt
+            : null,
+        checked: true,
+      );
+    } on BackendFailure catch (failure) {
+      if (_fatal(failure)) rethrow;
+    } on FormatException {
+      // Leave this record unchecked.
+    }
+    return (confirmedAt: null, checked: false);
   }
 
   /// Rechecks each ready record's latest transcript confirmation.
@@ -357,17 +407,8 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       await Future.wait([
         for (final record in lookups.skip(i).take(4))
           () async {
-            try {
-              final versions = await _versions(record.id);
-              final latest = versions.isEmpty ? null : versions.first;
-              if (latest != null && latest.status == 'confirmed') {
-                confirmedAt[record.id] = latest.confirmedAt ?? latest.updatedAt;
-              }
-            } on BackendFailure catch (failure) {
-              if (_fatal(failure)) rethrow;
-            } on FormatException {
-              /* Leave this record unchecked. */
-            }
+            final at = (await _confirmation(record)).confirmedAt;
+            if (at != null) confirmedAt[record.id] = at;
           }(),
       ]);
     }
