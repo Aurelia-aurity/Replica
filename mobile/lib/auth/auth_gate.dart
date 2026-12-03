@@ -16,6 +16,7 @@ import '../records/api_record_service.dart';
 import '../records/http_record_transport.dart';
 import '../records/record_models.dart';
 import '../records/record_service.dart';
+import '../settings/consent_history.dart';
 import 'auth_screen.dart';
 import 'auth_service.dart';
 import 'preview_auth_service.dart';
@@ -43,6 +44,27 @@ RecordService defaultRecordService({
     personaId: personaId,
     policy: RecordPolicy.contract,
     fileTransport: HttpRecordFileTransport(client: httpClient),
+  );
+}
+
+/// Record consents of the account for SC-12. A real login asks the backend
+/// (`GET /records` without `persona_id`) with that login's HTTP [client]; a
+/// preview login gets null, and the settings list the preview records it
+/// holds instead.
+///
+/// [client] and [baseUrl] are only read for a real login.
+ConsentHistoryService? defaultConsentHistory({
+  required AuthService auth,
+  required http.Client Function() client,
+  required Uri Function() baseUrl,
+}) {
+  if (auth.isPreview) return null;
+  return ApiConsentHistoryService(
+    ApiClient(
+      backend: BackendService(auth),
+      baseUrl: baseUrl(),
+      client: client(),
+    ),
   );
 }
 
@@ -220,6 +242,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                     _accountDeletedFor(records, generation),
                 history: _conversationService(),
                 personas: _personaController(),
+                consentHistory: defaultConsentHistory(
+                  auth: widget.auth,
+                  client: () => _client,
+                  baseUrl: () => AppConfig.fromEnvironment().backendBaseUrl,
+                ),
                 accountEmail: widget.auth.identity!.email,
                 accountCreatedAt: widget.auth.identity!.createdAt,
                 onSignOut: widget.auth.signOut,

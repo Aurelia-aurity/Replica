@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../chat/ai_disclosure_sheet.dart';
 import '../shared/conversation_widgets.dart';
+import 'consent_history.dart';
+import 'consent_history_list.dart';
 
 const _settingsText = Color(0xFF17201C);
 const _settingsMuted = Color(0xFF5A6560);
@@ -18,8 +20,13 @@ class SettingsScreen extends StatelessWidget {
     this.onOpenSpeechProfile,
     this.onDeleteAccount,
     this.onExpireSession,
+    this.consentHistory,
     this.bottomNavigationBar,
   });
+
+  /// Records with their consent (`GET /records`). When null, the consent
+  /// sheet only says the list is not connected.
+  final ConsentHistoryService? consentHistory;
 
   final String? accountEmail;
   final DateTime? accountCreatedAt;
@@ -97,38 +104,55 @@ class SettingsScreen extends StatelessWidget {
   void _consents(BuildContext context) => _showDetails(
     context,
     title: '기록 사용 동의 내역',
-    child: const Column(
+    child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
+        const Text(
           '내 기록이 쓰이는 방식',
           style: TextStyle(fontWeight: FontWeight.w600, color: _settingsText),
         ),
-        SizedBox(height: 4),
-        Text('사용 범위 안내 초안', style: TextStyle(fontSize: 12)),
-        SizedBox(height: 12),
-        Text('말투 프로필 · 확정한 기록을 바탕으로 표현·호칭·끝맺음 등 말투 특징을 정리해요.'),
-        SizedBox(height: 8),
-        Text('기록 검색 · 질문과 관련된 내용을 확정한 기록에서 찾아요.'),
-        SizedBox(height: 8),
-        Text('응답 생성 · 찾은 기록과 말투 프로필을 참고해 AI가 응답을 만들어요. 실제 그분이 한 말은 아니에요.'),
-        SizedBox(height: 12),
-        Text('모델 학습에 사용할지는 아직 정해지지 않았어요.'),
-        SizedBox(height: 12),
-        Divider(color: Color(0xFFE6EAE8)),
-        SizedBox(height: 12),
-        Icon(Icons.fact_check_outlined, size: 40, color: _settingsMuted),
-        SizedBox(height: 16),
-        Text(
-          '동의 내역을 아직 확인할 수 없어요',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontWeight: FontWeight.w600, color: _settingsText),
+        const SizedBox(height: 4),
+        const Text('사용 범위 안내 초안', style: TextStyle(fontSize: 12)),
+        const SizedBox(height: 12),
+        const Text('말투 프로필 · 확정한 기록을 바탕으로 표현·호칭·끝맺음 등 말투 특징을 정리해요.'),
+        const SizedBox(height: 8),
+        const Text('기록 검색 · 질문과 관련된 내용을 확정한 기록에서 찾아요.'),
+        const SizedBox(height: 8),
+        const Text(
+          '응답 생성 · 찾은 기록과 말투 프로필을 참고해 AI가 응답을 만들어요. 실제 그분이 한 말은 아니에요.',
         ),
-        SizedBox(height: 12),
-        Text('기록별 동의 내역 조회는 준비 중이에요. 연결 후 파일명과 동의 시각을 확인할 수 있어요.'),
-        SizedBox(height: 12),
-        Text(
-          '회원가입 시 개인 기록 처리 동의와 기록별 자료 사용 동의는 별개예요. 현재 표시할 내역이 없다는 이유로 동의 여부를 판단하지 않아요.',
+        const SizedBox(height: 12),
+        const Text('모델 학습에 사용할지는 아직 정해지지 않았어요.'),
+        const SizedBox(height: 12),
+        const Divider(color: Color(0xFFE6EAE8)),
+        const SizedBox(height: 12),
+        if (consentHistory != null) ...[
+          const Text(
+            '기록별 동의',
+            style: TextStyle(fontWeight: FontWeight.w600, color: _settingsText),
+          ),
+          const SizedBox(height: 4),
+          const Text('최근에 올린 기록부터 보여요.', style: TextStyle(fontSize: 13)),
+          const SizedBox(height: 12),
+          ConsentHistoryList(service: consentHistory!),
+        ] else ...[
+          const Icon(
+            Icons.fact_check_outlined,
+            size: 40,
+            color: _settingsMuted,
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            '동의 내역을 아직 확인할 수 없어요',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontWeight: FontWeight.w600, color: _settingsText),
+          ),
+          const SizedBox(height: 12),
+          const Text('기록별 동의 내역 조회가 연결되지 않았어요. 연결되면 파일명과 동의 시각을 확인할 수 있어요.'),
+        ],
+        const SizedBox(height: 12),
+        const Text(
+          '회원가입 시 개인 기록 처리 동의와 기록별 자료 사용 동의는 별개예요. 표시할 내역이 없다는 이유로 동의 여부를 판단하지 않아요.',
         ),
       ],
     ),
