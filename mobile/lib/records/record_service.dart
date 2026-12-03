@@ -13,6 +13,12 @@ bool isSpeakerFailure(BackendFailure failure) => const {
   'SPEAKER_NOT_ALLOWED',
 }.contains(failure.code);
 
+/// [RecordService.hasConfirmedRecord] could not tell: no record was
+/// confirmed, and the confirmation of at least one could not be looked up.
+class RecordCheckIncomplete implements Exception {
+  const RecordCheckIncomplete();
+}
+
 abstract class RecordService
     implements RecordReviewService, RecordDeletionService {
   @override
@@ -45,6 +51,14 @@ abstract class RecordService
   bool get isPreview;
   RecordPolicy get policy;
   Future<List<RecordEntry>> list();
+
+  /// Whether the partner has a record the records tab shows as "반영됨"
+  /// ([RecordEntry.confirmed]); a new conversation needs one. Throws when
+  /// that cannot be told ([RecordCheckIncomplete] or a failed request), so a
+  /// failed check is never taken for "no records".
+  Future<bool> hasConfirmedRecord() async =>
+      (await list()).any((record) => record.confirmed);
+
   // Implementations reconcile ambiguous responses using upload.id before retry.
   // A successful step advances the stage; completed steps are never resent.
   // Report transfer progress with upload.reportProgress and stop with
@@ -401,6 +415,8 @@ class SessionRecordService extends RecordService {
       backend.run(() => delegate.originalAudio(recordId));
   @override
   Future<List<RecordEntry>> list() => backend.run(delegate.list);
+  @override
+  Future<bool> hasConfirmedRecord() => backend.run(delegate.hasConfirmedRecord);
   @override
   Future<void> upload(RecordUpload upload, void Function() onStageChanged) =>
       backend.run(() => delegate.upload(upload, onStageChanged));

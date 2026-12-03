@@ -323,7 +323,21 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   });
 
   @override
-  Future<List<RecordEntry>> list() async {
+  Future<List<RecordEntry>> list() async => (await _listChecked()).records;
+
+  /// A lookup that failed leaves its record unconfirmed in [list]; here it
+  /// means the answer is unknown unless another record is confirmed.
+  @override
+  Future<bool> hasConfirmedRecord() async {
+    final (:records, :unchecked) = await _listChecked();
+    if (records.any((record) => record.confirmed)) return true;
+    if (unchecked) throw const RecordCheckIncomplete();
+    return false;
+  }
+
+  /// The partner's records with their confirmation rechecked; `unchecked`
+  /// says whether some ready record's confirmation could not be looked up.
+  Future<({List<RecordEntry> records, bool unchecked})> _listChecked() async {
     final records = <String, RecordEntry>{};
     for (var offset = 0; ; offset += 100) {
       final response = await _request(
@@ -347,9 +361,12 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   /// device can create or confirm a new revision between requests.
   /// Looks at most a few records up at once;
   /// a lookup that fails leaves that record as "확인 필요" instead of failing
-  /// the whole list.
-  Future<List<RecordEntry>> _withConfirmation(List<RecordEntry> records) async {
+  /// the whole list, and is reported as `unchecked`.
+  Future<({List<RecordEntry> records, bool unchecked})> _withConfirmation(
+    List<RecordEntry> records,
+  ) async {
     final confirmedAt = <String, DateTime>{};
+    var unchecked = false;
     final lookups = records
         .where((r) => r.status == RecordStatus.ready)
         .toList();
@@ -365,21 +382,26 @@ class ApiRecordService extends RecordService implements RecordApiClient {
               }
             } on BackendFailure catch (failure) {
               if (_fatal(failure)) rethrow;
+              unchecked = true;
             } on FormatException {
-              /* Leave this record unchecked. */
+              // Leave this record unchecked.
+              unchecked = true;
             }
           }(),
       ]);
     }
-    if (confirmedAt.isEmpty) return records;
-    return [
-      for (final record in records)
-        if (record.status == RecordStatus.ready &&
-            confirmedAt.containsKey(record.id))
-          _confirmed(record, confirmedAt[record.id]!)
-        else
-          record,
-    ];
+    if (confirmedAt.isEmpty) return (records: records, unchecked: unchecked);
+    return (
+      records: [
+        for (final record in records)
+          if (record.status == RecordStatus.ready &&
+              confirmedAt.containsKey(record.id))
+            _confirmed(record, confirmedAt[record.id]!)
+          else
+            record,
+      ],
+      unchecked: unchecked,
+    );
   }
 
   Future<RecordEntry?> _find(String id) async {

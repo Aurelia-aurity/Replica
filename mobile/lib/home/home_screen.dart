@@ -184,6 +184,16 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  void _noticeWithRetry(String text, VoidCallback retry) {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(text),
+        action: SnackBarAction(label: '다시 시도', onPressed: retry),
+      ),
+    );
+  }
+
   /// Shows tab [index]. Call inside `setState`.
   void _showTab(int index) {
     if (index != _tab) _view++;
@@ -269,6 +279,35 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Whether a new conversation with a partner must first have a confirmed
+  /// record. Not in the demo: its preview records are never confirmed.
+  bool get _checksRecords =>
+      !widget.history.isDemo && widget.recordServiceFor != null;
+
+  /// Asked before a new conversation with [persona] ([checkRecordsBeforeChat]).
+  /// Asks the server again rather than reading the records tab's list, which
+  /// is only loaded once that tab is opened.
+  Future<bool> _hasConfirmedRecord(Persona persona) =>
+      _recordsFor(persona.id).service.hasConfirmedRecord();
+
+  /// 확인 on [noConfirmedRecordNotice]: the partner's records tab.
+  void _showRecords() {
+    if (!mounted) return;
+    setState(() {
+      _showTab(1);
+      _loadRecords();
+    });
+  }
+
+  /// 취소 on [noConfirmedRecordNotice]: the home tab.
+  void _goHome() {
+    if (!mounted || _tab == 0) return;
+    setState(() {
+      _showTab(0);
+      _refreshRecent();
+    });
+  }
+
   Future<void> _start({required bool voice}) async {
     if (_starting) return;
     final persona = widget.personas.current;
@@ -278,6 +317,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     setState(() => _starting = true);
     try {
+      if (_checksRecords) {
+        final view = _view;
+        final allowed = await checkRecordsBeforeChat(
+          context,
+          hasConfirmedRecord: () => _hasConfirmedRecord(persona),
+          onShowRecords: _showRecords,
+          onCancel: _goHome,
+          onCheckFailed: () => _noticeWithRetry(
+            recordCheckFailedNotice,
+            () => _start(voice: voice),
+          ),
+        );
+        // Not if the user left the home tab while the records were checked.
+        if (!allowed || !mounted || _tab != 0 || _view != view) return;
+      }
       await startConversation(
         context,
         widget.history,
@@ -478,6 +532,9 @@ class _HomeScreenState extends State<HomeScreen> {
         service: widget.history,
         selectedPersona: widget.personas.current,
         partners: widget.personas.personas,
+        hasConfirmedRecord: _checksRecords ? _hasConfirmedRecord : null,
+        onShowRecords: _showRecords,
+        onGoHome: _goHome,
         bottomNavigationBar: _navigation(),
       );
     }
