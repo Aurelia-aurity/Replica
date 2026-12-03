@@ -126,6 +126,9 @@ class _Server {
   /// Holds `/uploaded` answers until completed.
   Completer<void>? holdUploaded;
 
+  /// Holds `GET /records/{id}` answers until completed.
+  Completer<void>? holdLookup;
+
   /// Deletes [id] as another request would have: a job exists already.
   void deletedElsewhere(String id) {
     deletedIds.add(id);
@@ -230,6 +233,7 @@ class _Server {
       return _json({}, 404);
     }
     if (request.method == 'GET') {
+      await holdLookup?.future;
       return _json({
         ...recordJson(id, status: _status[id]!),
         if (exposeSpeakers) ...{
@@ -367,12 +371,16 @@ void main() {
     auth.dispose();
   });
 
-  ApiRecordService service() => ApiRecordService(
+  ApiRecordService service({bool sendSpeakers = true}) => ApiRecordService(
     client: server.client,
     baseUrl: Uri.parse('https://api.invalid'),
     auth: auth,
     personaId: 'persona',
-    policy: const RecordPolicy(maxBytes: 1000, consentVersion: 'test'),
+    policy: RecordPolicy(
+      maxBytes: 1000,
+      consentVersion: 'test',
+      sendSpeakerSelection: sendSpeakers,
+    ),
     fileTransport: HttpRecordFileTransport(client: server.client),
     clock: () => now,
   );
@@ -774,6 +782,36 @@ void main() {
           'target_speaker': '엄마',
           'provider_speaker': '나',
         });
+      },
+    );
+
+    test(
+      'speakers chosen again are sent when the reservation kept them local',
+      () async {
+        server
+          ..checkSpeakers = true
+          ..fileSpeakers = ['엄마', '나'];
+        final c = RecordController(service(sendSpeakers: false));
+        addTearDown(c.dispose);
+        c.select(chat(pair));
+        c.setConsent(true);
+        await pumpEventQueue();
+        c.selectTarget('엄마');
+        c.selectProvider('나');
+        await c.send();
+        // The reservation carried no speakers, so the server asks for them.
+        expect(server.uploadedBodies, [<String, Object?>{}]);
+        expect(c.speakerRecovery, isTrue);
+        expect(c.targetSpeaker, '엄마');
+        expect(c.providerSpeaker, '나');
+        await c.send();
+        expect(c.uploadSucceeded, isTrue);
+        expect(c.speakerRecovery, isFalse);
+        expect(server.uploadedBodies.last, {
+          'target_speaker': '엄마',
+          'provider_speaker': '나',
+        });
+        expect(server.storageRequests, hasLength(1));
       },
     );
 
@@ -1387,6 +1425,33 @@ void main() {
         expect(server.deletedIds, isEmpty);
       },
     );
+
+    test('a record finished while cancelling is kept and reported', () async {
+      // Storage refuses twice, so the retry starts by reserving again.
+      server.puts.addAll([_Put.unauthorized, _Put.forbidden]);
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      c.select(file('voice.m4a'));
+      c.setConsent(true);
+      await c.send();
+      expect(c.uploadError, isNotNull);
+      expect(c.attempt!.stage, UploadStage.reserve);
+      // Another request finishes the record meanwhile.
+      server
+        ..confirmedElsewhere('엄마')
+        ..holdLookup = Completer<void>();
+      final sending = c.send();
+      await pumpEventQueue();
+      expect(c.canCancelUpload, isTrue);
+      c.cancelUpload();
+      expect(c.cancelling, isTrue);
+      server.holdLookup!.complete();
+      await sending;
+      expect(c.uploadSucceeded, isTrue);
+      expect(c.uploadNotice, contains('취소하기 전에 업로드가 끝나'));
+      expect(server.deletedIds, isEmpty);
+      expect(c.cancelling, isFalse);
+    });
 
     test('cancel is allowed again when the file has to be sent', () async {
       server.puts.addAll([_Put.unauthorized, _Put.ok]);

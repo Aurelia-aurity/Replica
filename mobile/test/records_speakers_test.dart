@@ -7,6 +7,7 @@ import 'package:mobile/records/record_controller.dart';
 import 'package:mobile/records/record_models.dart';
 import 'package:mobile/records/record_service.dart';
 import 'package:mobile/records/record_upload_screen.dart';
+import 'package:mobile/records/speaker_choice.dart';
 import 'package:mobile/records/text_analysis.dart';
 
 RecordFile _text(String body, {String name = 'kakao.txt'}) {
@@ -437,6 +438,72 @@ void main() {
           .onPressed,
       isNotNull,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SC-04 builds a long speaker list lazily in a capped box', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 2000);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final controller = RecordController(PreviewRecordService());
+    addTearDown(controller.dispose);
+    // The most speakers an export may name; ties keep file order, so the
+    // last one is listed last.
+    controller.select(
+      _text(
+        [for (var n = 0; n < maxSpeakers; n++) '[u$n] [오후 3:12] 안녕\n'].join(),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RecordUploadScreen(
+          controller: controller,
+          picker: () async => null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.analysis!.speakers, hasLength(maxSpeakers));
+
+    for (final prefix in ['speaker-target', 'speaker-provider']) {
+      final list = find.byKey(ValueKey('$prefix-list'));
+      expect(
+        tester.getSize(list).height,
+        lessThanOrEqualTo(speakerListMaxHeight),
+      );
+      final built = find.descendant(of: list, matching: find.byType(InkWell));
+      expect(built.evaluate().length, lessThan(30));
+    }
+    // The rest of the form stays on screen, not thousands of rows below.
+    expect(find.text('이 기록을 제공한 사람은 누구인가요?'), findsOneWidget);
+    expect(find.byType(Checkbox), findsOneWidget);
+    expect(find.byKey(const ValueKey('record-upload')), findsOneWidget);
+
+    // The last speaker can still be reached and chosen inside the box.
+    final scrollable = find.descendant(
+      of: find.byKey(const ValueKey('speaker-target-list')),
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scrollable).position;
+    // The end is an estimate until the last rows are built, so jump until
+    // the position settles on it.
+    for (
+      var i = 0;
+      i < 10 && (position.pixels - position.maxScrollExtent).abs() > 0.5;
+      i++
+    ) {
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+    }
+    final last = find.byKey(ValueKey('speaker-target-u${maxSpeakers - 1}'));
+    expect(last, findsOneWidget);
+    expect(find.byKey(const ValueKey('speaker-target-u0')), findsNothing);
+    await tester.tap(last);
+    await tester.pump();
+    expect(controller.targetSpeaker, 'u${maxSpeakers - 1}');
     expect(tester.takeException(), isNull);
   });
 

@@ -236,7 +236,9 @@ class RecordPolicy {
 
   /// Sends `target_speaker` (and `provider_speaker` when the chat has two or
   /// more speakers) with the reservation, as the app-backend contract
-  /// specifies. Turn it off to keep the selection on the device only.
+  /// specifies. Turn it off to keep the first selection on the device only;
+  /// speakers chosen again because the server asked for them (422
+  /// `SPEAKER_*`) are sent with `/uploaded` either way.
   final bool sendSpeakerSelection;
   String? validate(RecordFile file) {
     if (!const ['txt', 'wav', 'mp3', 'm4a'].contains(file.extension)) {
@@ -373,9 +375,10 @@ class RecordUpload {
   bool confirming = false;
 
   /// Body of `POST /records/{id}/uploaded`. Leaving the keys out keeps the
-  /// reserved values.
-  Map<String, Object?> uploadedJson({bool includeSpeakers = false}) =>
-      includeSpeakers && speakersChanged
+  /// reserved values. Speakers chosen again are always sent: the server asked
+  /// for them, even when [RecordPolicy.sendSpeakerSelection] kept the first
+  /// choice off the reservation.
+  Map<String, Object?> uploadedJson() => speakersChanged
       ? {'target_speaker': targetSpeaker, 'provider_speaker': providerSpeaker}
       : const {};
   UploadStage stage = UploadStage.reserve;

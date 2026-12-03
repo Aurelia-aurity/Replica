@@ -45,19 +45,13 @@ List<Widget> speakerChoiceSections({
           borderRadius: BorderRadius.circular(16),
         ),
         clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            for (var i = 0; i < speakers.length; i++) ...[
-              if (i > 0) const Divider(height: 1, color: replicaBorder),
-              _SpeakerTile(
-                tileKey: ValueKey('$keyPrefix-${speakers[i].name}'),
-                speaker: speakers[i],
-                selected: selected == speakers[i].name,
-                enabled: !locked && !disabled && blocked != speakers[i].name,
-                onTap: () => onSelect(speakers[i].name),
-              ),
-            ],
-          ],
+        child: _SpeakerList(
+          speakers: speakers,
+          keyPrefix: keyPrefix,
+          selected: selected,
+          blocked: blocked,
+          enabled: !locked && !disabled,
+          onSelect: onSelect,
         ),
       ),
     ],
@@ -115,6 +109,81 @@ const speakerMutedText = TextStyle(
   height: 1.6,
   color: Color(0xFF75817B),
 );
+
+/// Tallest a speaker list grows before it scrolls inside its own box: about
+/// six and a half rows, so the cut-off row shows there is more to scroll.
+const speakerListMaxHeight = 344.0;
+
+/// One speaker group's rows, built only as they come into view.
+///
+/// An export can name up to [maxSpeakers] people and each group lists them
+/// all, so the rows are built lazily inside a box capped at
+/// [speakerListMaxHeight]. That also keeps the other group, the consent and
+/// the upload button within reach instead of thousands of rows below. A list
+/// that fits is as tall as its rows and does not scroll.
+class _SpeakerList extends StatefulWidget {
+  const _SpeakerList({
+    required this.speakers,
+    required this.keyPrefix,
+    required this.selected,
+    required this.blocked,
+    required this.enabled,
+    required this.onSelect,
+  });
+  final List<ChatSpeaker> speakers;
+  final String keyPrefix;
+  final String? selected;
+  final String? blocked;
+  final bool enabled;
+  final ValueChanged<String> onSelect;
+
+  @override
+  State<_SpeakerList> createState() => _SpeakerListState();
+}
+
+class _SpeakerListState extends State<_SpeakerList> {
+  // Its own controller: the screen's list uses the primary one, and two
+  // scroll views must not share it.
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final speakers = widget.speakers;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: speakerListMaxHeight),
+      child: Scrollbar(
+        controller: _scroll,
+        thumbVisibility: true,
+        child: ListView.separated(
+          key: ValueKey('${widget.keyPrefix}-list'),
+          controller: _scroll,
+          primary: false,
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
+          itemCount: speakers.length,
+          separatorBuilder: (_, _) =>
+              const Divider(height: 1, color: replicaBorder),
+          itemBuilder: (_, i) {
+            final name = speakers[i].name;
+            return _SpeakerTile(
+              tileKey: ValueKey('${widget.keyPrefix}-$name'),
+              speaker: speakers[i],
+              selected: widget.selected == name,
+              enabled: widget.enabled && widget.blocked != name,
+              onTap: () => widget.onSelect(name),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
 
 class _SpeakerTile extends StatelessWidget {
   const _SpeakerTile({
