@@ -39,7 +39,7 @@
 | POST | [`/chat/turns/{turn_id}/tts`](#a-turn-tts) | 완료된 답변을 음성으로 합성·재시도 | 구현 | baseline · #7, UC-02 ("원하면 음성 재생") |
 | POST | [`/personas`](#a-persona-create) | 대화 상대 생성 | 구현 | baseline~고도화 1 · 전용 이슈 없음 (DB 문서의 대화 상대 함수) |
 | GET | [`/personas · /personas/{persona_id}`](#a-persona-get) | 대화 상대 목록·상세 | 구현 | baseline~고도화 1 · 전용 이슈 없음 (DB 문서의 대화 상대 함수) |
-| PATCH | [`/personas/{persona_id}`](#a-persona-patch) | 대화 상대 이름·호칭 수정 | 제안 | 고도화 1 · #74 |
+| PATCH | [`/personas/{persona_id}`](#a-persona-patch) | 대화 상대 이름·호칭 수정 | 구현(작업 브랜치) | 고도화 1 · #74 |
 | POST | [`/sessions`](#a-session-create) | 대화방 생성 | 구현 | baseline · #5, #6 |
 | GET | [`/sessions · /sessions/{session_id}`](#a-session-get) | 대화 이력 목록·상세 | 구현 | 고도화 2 · #12 |
 | GET | [`/sessions/{session_id}/turns`](#a-turns) | 대화방의 턴 목록 | 구현 | 고도화 2 · #12 |
@@ -69,8 +69,8 @@
 |---|---|---|
 | id | uuid | 대화 상대 id |
 | name | string | 이름 |
-| display_name | string \| null | (제안) 앱에 표시하고 AI가 부르는 이름·호칭(예: "엄마"). 사용자가 편집하며 미설정이면 `null`이고 이때 앱은 `name`을 표시. 한 번 설정하면 `null`로 되돌릴 수 없음(수정 API 규칙 참고). 현재 `main`의 응답에는 아직 없음 |
-| provider_address | string \| null | (제안) 대화 상대가 사용자를 부르는 호칭. 사용자가 확인·수정한 값이며 미설정이면 `null`. 프로필의 자동 추출 후보와 별개. 현재 `main`의 응답에는 아직 없음 |
+| display_name | string \| null | 앱에 표시하고 AI가 부르는 이름·호칭(예: "엄마"). 사용자가 편집하며 미설정이면 `null`이고 이때 앱은 `name`을 표시. 한 번 설정하면 `null`로 되돌릴 수 없음(수정 API 규칙 참고) |
+| provider_address | string \| null | 대화 상대가 사용자를 부르는 호칭. 사용자가 확인·수정한 값이며 미설정이면 `null`. 프로필의 자동 추출 후보와 별개 |
 | status | string | `active` 또는 `deleting` |
 | data_revision | integer | 자료 개정 번호. 확정 자료가 바뀔 때 증가, 말투 프로필의 최신 여부 판단에 사용 |
 | created_at | datetime | 생성 시각 |
@@ -435,13 +435,13 @@ TTS 호출이 실패하면 백엔드가 한 요청 안에서 자동으로 다시
 
 <a id="a-persona-patch"></a>
 
-#### `PATCH /personas/{persona_id}` (제안) — 대화 상대 이름·호칭 수정
+#### `PATCH /personas/{persona_id}` (구현: 작업 브랜치) — 대화 상대 이름·호칭 수정
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #74 |
-| 내부 호출 | DB 대화 상대 호칭 수정 함수 (`display_name`·`provider_address` 컬럼과 함께 DB 담당이 확정. 현재 원격 스키마에는 없음) |
+| 내부 호출 | DB 담당이 확정한 `update_persona_addresses` 함수. 원격 적용 여부는 확인하지 않음 |
 
 SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`는 SC-07에서 바꿉니다. 기존 `name`은 이 API로 바꾸지 않습니다.
 
@@ -452,9 +452,10 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | persona_id | path | uuid | 필수 | `active` 상태의 대화 상대 id |
 | display_name | body | string | 선택 | 앞뒤 공백을 제거한 뒤 1~50자. 공백만 있거나 `null`이면 422이며 해제할 수 없음(미설정이면 `name`을 표시). DB의 호칭 수정 함수(#124)는 JSON `null`로 해제할 수 있지만 백엔드가 호출 전에 거부함 |
-| provider_address | body | string \| null | 선택 | 앞뒤 공백을 제거한 뒤 1~50자. 빈 문자열이나 `null`이면 미설정(`null`)으로 저장. 백엔드가 빈 문자열을 DB 호출 전에 JSON `null`로 바꿔 전달함 |
+| provider_address | body | string \| null | 선택 | 앞뒤 공백을 제거한 뒤 1~50자. `null`이거나 공백 제거 후 비어 있으면 미설정(`null`)으로 저장 |
 
-두 필드 중 하나 이상을 보내야 하며, 정의하지 않은 필드는 422입니다.
+두 필드 중 하나 이상을 보내야 하며, 생략한 필드는 기존 값을 유지합니다. 잘못된 본문이나 정의하지 않은 필드는 422 `INVALID_INPUT`입니다.
+대화 상대가 없거나, 다른 사용자 소유이거나, `active`가 아니면 404 `NOT_FOUND`입니다.
 
 ##### 규칙
 
@@ -470,7 +471,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 | 필드 | 형식 | 설명 |
 |---|---|---|
-| (본문) | 대화 상대 객체 | 이 장의 '응답 객체' 절에 정의한 대화 상대 객체 |
+| (본문) | 대화 상대 객체 | 수정한 대화 상대 객체. `display_name`, `provider_address`는 미설정 시에도 `null`로 포함 |
 
 <a id="a-session-create"></a>
 

@@ -11,6 +11,10 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Mapping, Sequence
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError as ModelValidationError
+
+from app.schemas.persona import PersonaPatch
+
 from .errors import (
     AuthenticationError, ConflictError, DatabaseError, DatabaseUnavailableError,
     NotFoundError, PermissionDeniedError, ValidationError,
@@ -218,6 +222,19 @@ class UserDatabase:
 
     async def list_personas(self, *, limit: int = 50, offset: int = 0) -> list[Row]:
         return await self._select("personas", **_page(limit, offset), order="created_at.desc,id.desc")
+
+    async def update_persona_addresses(
+        self, persona_id: Identifier, fields: PersonaPatch | Mapping[str, str | None],
+    ) -> Row:
+        """대화 상대 호칭만 수정하고 생략된 필드는 보존한다."""
+        pid = _id(persona_id)
+        try:
+            patch = PersonaPatch.model_validate(fields)
+        except ModelValidationError:
+            raise ValidationError() from None
+        return self._owned_one(await self._rpc(
+            "update_persona_addresses", p_persona_id=pid, p_fields=patch.model_dump(exclude_unset=True),
+        ))
 
     async def create_session(self, persona_id: Identifier, *, ai_notice_ack_at: datetime,
                              title: str | None = None, session_id: Identifier | None = None) -> Row:

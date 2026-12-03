@@ -1,12 +1,33 @@
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from app.core.auth import get_user_db
+from app.core.errors import AppError, INVALID_INPUT_MESSAGE
 from app.db import UserDatabase
-from app.schemas.persona import PersonaCreate, PersonaList, PersonaOut
+from app.schemas.persona import PersonaCreate, PersonaList, PersonaOut, PersonaPatch
 
 router = APIRouter(prefix="/personas", tags=["personas"])
+
+
+class PersonaPatchRoute(APIRoute):
+    """페르소나 PATCH의 JSON 구문 오류에서만 파서 위치를 숨긴다."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+
+        async def handle_patch(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError as error:
+                if any(item["type"] == "json_invalid" for item in error.errors()):
+                    raise AppError(422, "INVALID_INPUT", INVALID_INPUT_MESSAGE, retryable=False) from None
+                raise
+
+        return handle_patch
 
 
 @router.post("", response_model=PersonaOut, status_code=201, summary="대화 상대 생성")
@@ -27,3 +48,15 @@ async def list_personas(
 @router.get("/{persona_id}", response_model=PersonaOut, summary="대화 상대 상세")
 async def get_persona(persona_id: UUID, user_db: UserDatabase = Depends(get_user_db)):
     return await user_db.get_persona(persona_id)
+
+
+async def patch_persona(
+    persona_id: UUID, fields: PersonaPatch, user_db: UserDatabase = Depends(get_user_db),
+):
+    return await user_db.update_persona_addresses(persona_id, fields)
+
+
+router.add_api_route(
+    "/{persona_id}", patch_persona, methods=["PATCH"], response_model=PersonaOut,
+    summary="대화 상대 이름·호칭 수정", route_class_override=PersonaPatchRoute,
+)

@@ -37,6 +37,7 @@ class SyntheticAuthTransport:
             return Response(200, [])
         return Response(200, [{"id": pid, "user_id": uid, "name": "synthetic persona",
                                "status": "active", "data_revision": 0,
+                               "display_name": None, "provider_address": None,
                                "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}])
 
 
