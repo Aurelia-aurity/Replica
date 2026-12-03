@@ -111,15 +111,19 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | `content` | str | 공백이 아닌 문자열 |
 | `embedding` | Sequence[float] | 유한한 숫자로 된 비영 벡터. 차원이 섞이면 거부 |
 
-### 삭제 함수 (이슈 #11)
+### 삭제 함수 (이슈 #123)
 
 | 함수 | 인자 (`*` 뒤는 이름을 지정해 호출) | 반환 | 동작·제약 |
 |---|---|---|---|
 | `request_record_deletion` | `record_id: UUID` | `Row` | 삭제 작업을 만들거나 재사용하고 기록을 즉시 `deleting`으로 전환. **실제 파일 삭제 완료가 아님** |
+| `register_record_upload` | `record_id: UUID`, `*`, `expires_at: datetime` | `Row` | Storage가 돌려준 서명의 실제 만료 시각을 앱에 주소를 보내기 전에 등록 |
+| `request_persona_deletion` | `persona_id: UUID` | `Row` | 대화 상대의 기록과 열린 하위 삭제 작업을 하나로 묶어 삭제 요청 |
+| `request_account_deletion` | 없음 | `Row` | 검증된 사용자 전체의 앱 데이터 및 Auth 삭제 요청 |
+| `retry_deletion_job` | `job_id: UUID` | `Row` | 같은 사용자의 실패 작업을 재개. 상위에 흡수된 작업은 변경 없이 반환 |
 | `get_deletion_job` | `job_id: UUID` | `Row` |  |
 | `list_deletion_jobs` | `*`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
 
-SQL 함수(`create_chat_turn`, `start_chat_stage`, `finish_chat_stage`, `record_turn_total_ms`, `expire_chat_stages`, `confirm_record_text`, `publish_style_profile`, `search_record_chunks`, `request_record_deletion`)는 위 표의 같은 이름의 Python 함수가 호출하고, 나머지 함수는 테이블을 직접 읽고 씁니다.
+대화·전사 확정·프로필 발행·검색과 위 삭제 요청·서명 등록·재시도 함수는 서버 전용 SQL 함수를 호출합니다. 조회에는 인증한 사용자 토큰을 사용합니다. `DeletionWorker.run_once()`는 백엔드 작업 처리기에서만 호출하며, 파일·DB·Auth 순서로 처리를 진행합니다.
 
 ### 호출 규칙
 

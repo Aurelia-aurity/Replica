@@ -18,6 +18,10 @@ from .errors import (
 from .transport import Settings, Transport, UrllibTransport
 
 Row = dict[str, Any]
+DELETION_JOB_FIELDS = (
+    "id", "user_id", "target_type", "target_id", "status", "remaining_steps", "attempt_count",
+    "last_error_code", "created_at", "updated_at", "finished_at", "next_attempt_at", "auto_retry_count", "parent_job_id",
+)
 Identifier = UUID | str
 Stage = Literal["stt", "llm", "tts"]
 
@@ -139,6 +143,9 @@ class Database:
         # state/constraint errors first; they are not a network/service outage.
         if code == "P0002":
             raise NotFoundError(code=code)
+        if (path.startswith("/auth/v1/admin/users/") and response.status == 404
+                and (data.get("error_code") == "user_not_found" or upstream_code == "user_not_found")):
+            raise NotFoundError(code="user_not_found")
         if code in ("55000", "23505", "23503", "40001", "40P01"):
             raise ConflictError(code=code)
         if code in ("23514", "23502") or code is not None and code.startswith("22"):
@@ -531,14 +538,34 @@ class UserDatabase:
         return _rows(await self._rpc("search_record_chunks", p_persona_id=pid, p_embedding_model=model,
             p_query_embedding=vector, p_limit=limit, p_min_similarity=min_similarity))
 
+    def _deletion_response(self, data: Any) -> Row:
+        row = self._owned_one(data)
+        return {key: row[key] for key in DELETION_JOB_FIELDS if key in row}
+
+    async def register_record_upload(self, record_id: Identifier, *, expires_at: datetime) -> Row:
+        """Register a received Storage signature before returning it to the app."""
+        return self._owned_one(await self._rpc("register_record_upload", p_record_id=_id(record_id),
+            p_expires_at=_time(expires_at)))
+
     async def request_record_deletion(self, record_id: Identifier) -> Row:
         rid = _id(record_id)
         # Repeat calls must still reach the idempotent RPC after RLS hides the record.
         # The SQL function checks p_user_id itself and only queues deletion.
-        return self._owned_one(await self._rpc("request_record_deletion", p_record_id=rid))
+        return self._deletion_response(await self._rpc("request_record_deletion", p_record_id=rid))
+
+    async def request_persona_deletion(self, persona_id: Identifier) -> Row:
+        return self._deletion_response(await self._rpc("request_persona_deletion", p_persona_id=_id(persona_id)))
+
+    async def request_account_deletion(self) -> Row:
+        return self._deletion_response(await self._rpc("request_account_deletion"))
+
+    async def retry_deletion_job(self, job_id: Identifier) -> Row:
+        return self._deletion_response(await self._rpc("retry_deletion_job", p_job_id=_id(job_id)))
 
     async def get_deletion_job(self, job_id: Identifier) -> Row:
-        return await self._get("deletion_jobs", job_id)
+        return _one(await self._select("deletion_jobs", select=",".join(DELETION_JOB_FIELDS),
+            id="eq." + _id(job_id), limit="1"))
 
     async def list_deletion_jobs(self, *, limit: int = 50, offset: int = 0) -> list[Row]:
-        return await self._select("deletion_jobs", **_page(limit, offset), order="created_at.desc,id.desc")
+        return await self._select("deletion_jobs", select=",".join(DELETION_JOB_FIELDS),
+            **_page(limit, offset), order="created_at.desc,id.desc")

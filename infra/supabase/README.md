@@ -121,3 +121,25 @@ node infra/supabase/tests/verify_record_metadata.mjs .cache/db-check/node_module
 ```
 
 검증기는 합성 Auth·역할을 만들고, 저장소의 테이블 정의·수정시각·무효화 트리거·RLS 정책을 사용한다. 패치 전에 삽입한 기존 행의 보존과 패치 뒤 롤백 검증을 확인한다. GPU·앱 연결과 여러 PostgreSQL 세션의 동시 실행은 이 로컬 검증 범위 밖이다.
+
+## #123 삭제 작업 시작과 인수
+
+`20261201114529_deletion_job_workflow.sql`은 동일 기록의 삭제 요청 재사용, 처리할 작업 선점, 현재 작업자의 임대 갱신, 실패 작업 수동 재개를 준비하는 증분이다. `request_record_deletion`은 기록 행이 사라졌어도 검증된 소유자의 열린 작업이 있으면 반환한다. 새 RPC 세 개는 `service_role` 전용이다. 직접 조회하는 `authenticated` 역할은 필요한 공개 컬럼을 명시해야 하고, worker 소유 토큰은 조회할 수 없다.
+
+`verify_deletion_job_workflow.sql`은 DB 소유자 연결에서 실행하는 롤백형 검증이다. 같은 요청의 재호출, 재시도 대기 건과 흡수된 작업 제외, 유효한 임대의 중복 인수 차단, 오래된 임대 교체, 고아 실패 작업 회수와 사용자 간 접근 차단을 확인한다.
+
+저장소 루트에서 앞서 설치한 PGlite 0.3.14로 `node infra/supabase/tests/verify_deletion_job_workflow.mjs .cache/db-check/node_modules/@electric-sql/pglite/dist/index.js`를 실행하면 기존 저장소 SQL과 새 증분을 적용한 로컬 DB에서 재현할 수 있다.
+
+2026-12-01 개발 Supabase에 `20261201131420 deletion_job_workflow_123`으로 적용했고 원격 롤백 검증을 통과했다. `service_role`만 새 RPC를 실행할 수 있고, `authenticated`는 작업 상태를 조회할 수 있지만 `lease_token`은 조회할 수 없다.
+
+## #123 삭제 완료와 업로드 서명 등록
+
+`20261201134136_deletion_completion_and_upload_fence.sql`은 위 작업 선점 증분에 이어 적용한다. 새 건은 서명이 가장 늦게 만료되는 시각에 5분을 더한 뒤 Storage API로 한 번 더 원본을 정리하고, DB가 객체 부재를 확인해야 다음 단계로 넘어간다. 서명 기록이 없는 이전 건과 기존 작업의 `manifest`에는 2시간의 기존 서명 상한과 같은 5분의 여유를 적용한다. 만료 대기는 실패 횟수에 포함하지 않는다.
+
+1. #128의 최초 예약·재예약·갱신에서 `create_upload`가 성공한 뒤 `await user_db.register_record_upload(record_id, expires_at=upload.expires_at)`을 호출한다. 삭제가 먼저 처리된 `NotFoundError`는 404, DB 이용 불가는 503으로 응답한다. 두 경우 모두 받은 서명을 폐기한다. `upload`가 없는 응답은 등록을 생략한다.
+2. 기존 서명 발급 경로가 종료되고 기존 서명의 최대 수명과 여유 시간이 지난 뒤 개발 환경에서 실제 파일로 확인한다. 등록 전 삭제·등록 후 삭제, 만료 직전에 시작한 PUT의 완료 시각과 대기 후 다시 지워지는지까지 확인한 뒤 작업 처리를 연결한다.
+3. 백엔드 작업 스케줄러에서 `await DeletionWorker(database).run_once()`를 호출한다. 작업자는 Storage API를 통해 객체를 삭제한다. DB는 원본 부재 확인 후 출처·전사·프로필·색인 및 해당 범위의 행을 정리한다. 기록만 삭제할 때 과거 대화는 보존한다. 계정 삭제는 DB 정리 이후 Auth Admin API로 진행하고 Auth 사용자 연결이 제거돼야 완료된다.
+
+#134의 개인화 테이블이 있으면 해당 스냅샷과 연결된 분석 시도·노드·색인·근거도 함께 정리한다. 기존 외부 색인·adapter 단계가 표시된 작업은 서비스가 연결될 때까지 단계가 남는다. HTTP 삭제 경로와 스케줄러의 연결은 백엔드 배포 작업이다.
+
+`verify_deletion_job_workflow.mjs`는 두 증분의 롤백 검증을 이어서 실행한다. 세 번째 인자에 #134 브랜치의 `infra/supabase` 경로를 주면 개인화 테이블을 적용한 경우도 검사한다. `verify_deletion_completion.sql`은 Storage 객체가 남는 경우를 모사하기 위해 합성 Storage 테이블에 직접 쓰므로 폐기 가능한 로컬 DB에서 실행한다. 실제 Storage 객체는 Storage API로 다룬다.
