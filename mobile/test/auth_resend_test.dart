@@ -306,6 +306,41 @@ void main() {
     expect(auth.requests, hasLength(2));
   });
 
+  for (final (result, notice) in [
+    (SignUpResult.emailVerificationRequired, '이메일의 인증 링크를 확인한 후 로그인해 주세요.'),
+    (SignUpResult.loginRequired, '회원가입이 완료되었어요. 로그인해 주세요.'),
+  ]) {
+    testWidgets('signup notice for $result leaves with another address', (
+      tester,
+    ) async {
+      final auth = ResendAuth(registrationResult: result);
+      addTearDown(auth.dispose);
+      await tester.pumpWidget(ReplicaApp(authService: auth));
+      await signUp(tester);
+      expect(find.text(notice), findsOneWidget);
+
+      // Only spaces around the same address keep the notice.
+      await tester.enterText(
+        find.byKey(const ValueKey('auth-email')),
+        ' $email ',
+      );
+      await tester.pump();
+      expect(find.text(notice), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('auth-email')),
+        'other.synthetic@example.com',
+      );
+      await tester.pump();
+      expect(find.text(notice), findsNothing);
+      expect(find.byKey(resendKey), findsNothing);
+
+      // Returning to the address does not bring the notice back.
+      await tester.enterText(find.byKey(const ValueKey('auth-email')), email);
+      await tester.pump();
+      expect(find.text(notice), findsNothing);
+    });
+  }
+
   testWidgets('signup that needs no confirmation offers no resend', (
     tester,
   ) async {

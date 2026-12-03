@@ -15,6 +15,7 @@ import '../records/record_service.dart';
 import '../records/record_upload_screen.dart';
 import '../records/records_panel.dart';
 import '../records/deletion_sheet.dart';
+import '../settings/consent_history.dart';
 import '../settings/settings_screen.dart';
 import '../shared/conversation_widgets.dart';
 
@@ -30,9 +31,14 @@ class HomeScreen extends StatefulWidget {
     this.recordServiceFor,
     this.accountDeletedFor,
     this.recordPicker = pickRecordFile,
+    this.consentHistory,
   });
   final ConversationService history;
   final PersonaController personas;
+
+  /// The account's records with their consent for SC-12. When null, the
+  /// preview records this login holds on the device are listed.
+  final ConsentHistoryService? consentHistory;
 
   /// Record service bound to one partner (`persona_id`), or to the account
   /// alone when [personaId] is null (account deletion before any partner
@@ -136,6 +142,29 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       });
 
+  /// Preview records of every partner of this login with the consent they
+  /// were uploaded with, newest first. A preview record is created at its
+  /// consent time; nothing is sent.
+  late final _previewConsents = PreviewConsentHistoryService(() async {
+    final records = <ConsentRecord>[];
+    for (final MapEntry(key: personaId, value: controller)
+        in _recordControllers.entries.toList()) {
+      final service = controller.service;
+      if (personaId == _accountScope || !service.isPreview) continue;
+      for (final entry in await service.list()) {
+        records.add(
+          ConsentRecord(
+            id: entry.id,
+            name: entry.name,
+            createdAt: entry.createdAt,
+            consentAt: entry.createdAt,
+          ),
+        );
+      }
+    }
+    return records..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  });
+
   /// Records of the current partner, or of the account alone while there is
   /// none.
   RecordController get _records => _recordsFor(widget.personas.current?.id);
@@ -184,9 +213,36 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  /// The [recordCheckFailedNotice] on screen, null once it closed. Its retry
+  /// belongs to the tab it was shown on, so it is closed when the tab changes.
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _recordCheckNotice;
+
+  /// Shows [recordCheckFailedNotice] for the home card or the history tab;
+  /// [retry] starts the new conversation again.
+  void _recordCheckFailed(VoidCallback retry) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
+    final notice = messenger.showSnackBar(
+      SnackBar(
+        content: const Text(recordCheckFailedNotice),
+        action: SnackBarAction(label: '다시 시도', onPressed: retry),
+      ),
+    );
+    _recordCheckNotice = notice;
+    notice.closed.then((_) {
+      if (identical(_recordCheckNotice, notice)) _recordCheckNotice = null;
+    });
+  }
+
   /// Shows tab [index]. Call inside `setState`.
   void _showTab(int index) {
-    if (index != _tab) _view++;
+    if (index != _tab) {
+      _view++;
+      if (_recordCheckNotice != null) {
+        _recordCheckNotice = null;
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      }
+    }
     _tab = index;
   }
 
@@ -269,6 +325,35 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Whether a new conversation with a partner must first have a confirmed
+  /// record. Not in the demo: its preview records are never confirmed.
+  bool get _checksRecords =>
+      !widget.history.isDemo && widget.recordServiceFor != null;
+
+  /// Asked before a new conversation with [persona] ([checkRecordsBeforeChat]).
+  /// Asks the server again rather than reading the records tab's list, which
+  /// is only loaded once that tab is opened.
+  Future<bool> _hasConfirmedRecord(Persona persona) =>
+      _recordsFor(persona.id).service.hasConfirmedRecord();
+
+  /// 확인 on [noConfirmedRecordNotice]: the partner's records tab.
+  void _showRecords() {
+    if (!mounted) return;
+    setState(() {
+      _showTab(1);
+      _loadRecords();
+    });
+  }
+
+  /// 취소 on [noConfirmedRecordNotice]: the home tab.
+  void _goHome() {
+    if (!mounted || _tab == 0) return;
+    setState(() {
+      _showTab(0);
+      _refreshRecent();
+    });
+  }
+
   Future<void> _start({required bool voice}) async {
     if (_starting) return;
     final persona = widget.personas.current;
@@ -278,6 +363,24 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     setState(() => _starting = true);
     try {
+      if (_checksRecords) {
+        final view = _view;
+        final allowed = await checkRecordsBeforeChat(
+          context,
+          hasConfirmedRecord: () => _hasConfirmedRecord(persona),
+          onShowRecords: _showRecords,
+          onCancel: _goHome,
+          onCheckFailed: () {
+            // Not for a home tab the user already left.
+            if (_tab != 0 || _view != view) return;
+            _recordCheckFailed(() {
+              if (mounted && _tab == 0) _start(voice: voice);
+            });
+          },
+        );
+        // Not if the user left the home tab while the records were checked.
+        if (!allowed || !mounted || _tab != 0 || _view != view) return;
+      }
       await startConversation(
         context,
         widget.history,
@@ -470,6 +573,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onOpenSpeechProfile: _openSpeechProfile,
         onDeleteAccount: _accountDeletionOffered ? _deleteAccount : null,
         onExpireSession: widget.onExpireSession,
+        consentHistory: widget.consentHistory ?? _previewConsents,
         bottomNavigationBar: _navigation(),
       );
     }
@@ -478,6 +582,10 @@ class _HomeScreenState extends State<HomeScreen> {
         service: widget.history,
         selectedPersona: widget.personas.current,
         partners: widget.personas.personas,
+        hasConfirmedRecord: _checksRecords ? _hasConfirmedRecord : null,
+        onShowRecords: _showRecords,
+        onGoHome: _goHome,
+        onRecordCheckFailed: _recordCheckFailed,
         bottomNavigationBar: _navigation(),
       );
     }

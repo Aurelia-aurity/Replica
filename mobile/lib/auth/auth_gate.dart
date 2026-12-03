@@ -12,10 +12,61 @@ import '../profile/persona_controller.dart';
 import '../profile/persona_service.dart';
 import '../services/api_client.dart';
 import '../services/backend_service.dart';
+import '../records/api_record_service.dart';
+import '../records/http_record_transport.dart';
+import '../records/record_models.dart';
 import '../records/record_service.dart';
+import '../settings/consent_history.dart';
 import 'auth_screen.dart';
 import 'auth_service.dart';
 import 'preview_auth_service.dart';
+
+/// Records of one partner when no record service is injected. A real login
+/// talks to the backend records API with that login's HTTP [client]; a preview
+/// login keeps synthetic records. Without a partner ([personaId] null) only
+/// account deletion uses the service, and its request is not agreed yet
+/// (`DELETE /account`), so the preview service stays there and `AuthGate`
+/// keeps it from deleting a real account.
+///
+/// [client] and [baseUrl] are only read for a real login.
+RecordService defaultRecordService({
+  required AuthService auth,
+  required String? personaId,
+  required http.Client Function() client,
+  required Uri Function() baseUrl,
+}) {
+  if (auth.isPreview || personaId == null) return PreviewRecordService();
+  final httpClient = client();
+  return ApiRecordService(
+    client: httpClient,
+    baseUrl: baseUrl(),
+    auth: auth,
+    personaId: personaId,
+    policy: RecordPolicy.contract,
+    fileTransport: HttpRecordFileTransport(client: httpClient),
+  );
+}
+
+/// Record consents of the account for SC-12. A real login asks the backend
+/// (`GET /records` without `persona_id`) with that login's HTTP [client]; a
+/// preview login gets null, and the settings list the preview records it
+/// holds instead.
+///
+/// [client] and [baseUrl] are only read for a real login.
+ConsentHistoryService? defaultConsentHistory({
+  required AuthService auth,
+  required http.Client Function() client,
+  required Uri Function() baseUrl,
+}) {
+  if (auth.isPreview) return null;
+  return ApiConsentHistoryService(
+    ApiClient(
+      backend: BackendService(auth),
+      baseUrl: baseUrl(),
+      client: client(),
+    ),
+  );
+}
 
 /// Each account owns a separate navigation tree, including dialogs and drafts.
 class AuthGate extends StatefulWidget {
@@ -27,8 +78,9 @@ class AuthGate extends StatefulWidget {
     this.recordServiceFactory,
   });
 
-  /// Record service for one partner's records (`persona_id`), or for
-  /// account-wide deletion when [personaId] is null. Preview data otherwise.
+  /// Replaces the record service for one partner's records (`persona_id`),
+  /// or for account-wide deletion when [personaId] is null. Without it a real
+  /// login uses the backend records API and a preview login synthetic data.
   final RecordService Function(String? personaId)? recordServiceFactory;
   final AuthService auth;
   final ChatService chat;
@@ -74,6 +126,15 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
           );
     return _personas = PersonaController(service);
   }
+
+  RecordService _recordService(String? personaId) =>
+      widget.recordServiceFactory?.call(personaId) ??
+      defaultRecordService(
+        auth: widget.auth,
+        personaId: personaId,
+        client: () => _client,
+        baseUrl: () => AppConfig.fromEnvironment().backendBaseUrl,
+      );
 
   ConversationService _conversationService() {
     if (_history != null) return _history!;
@@ -175,14 +236,17 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
               return HomeScreen(
                 recordServiceFor: (personaId) => SessionRecordService(
                   backend: BackendService(widget.auth),
-                  delegate:
-                      widget.recordServiceFactory?.call(personaId) ??
-                      PreviewRecordService(),
+                  delegate: _recordService(personaId),
                 ),
                 accountDeletedFor: (records) =>
                     _accountDeletedFor(records, generation),
                 history: _conversationService(),
                 personas: _personaController(),
+                consentHistory: defaultConsentHistory(
+                  auth: widget.auth,
+                  client: () => _client,
+                  baseUrl: () => AppConfig.fromEnvironment().backendBaseUrl,
+                ),
                 accountEmail: widget.auth.identity!.email,
                 accountCreatedAt: widget.auth.identity!.createdAt,
                 onSignOut: widget.auth.signOut,

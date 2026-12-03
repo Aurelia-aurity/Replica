@@ -22,6 +22,10 @@ class _AuthScreenState extends State<AuthScreen> {
       _networkFailed = false;
   String? _error, _emailServerError, _message;
 
+  /// The address a signup notice in [_message] is about. Editing the email
+  /// field to another address removes that notice.
+  String? _messageEmail;
+
   /// The address whose signup still needs email confirmation, set only after
   /// a signup asks for confirmation or a sign-in is refused as unconfirmed.
   /// Resending goes to this address, not to whatever the field holds later.
@@ -129,6 +133,10 @@ class _AuthScreenState extends State<AuthScreen> {
             _signUp = false;
             _consent = false;
             _obscure = true;
+            // Resetting the form reports an empty email field, which clears
+            // any notice and resend address, so both are set after the reset.
+            _resetFormKeepingEmail();
+            _messageEmail = email;
             _message = switch (result) {
               SignUpResult.emailVerificationRequired =>
                 '이메일의 인증 링크를 확인한 후 로그인해 주세요.',
@@ -138,9 +146,6 @@ class _AuthScreenState extends State<AuthScreen> {
                     : '회원가입이 완료되었어요. 로그인해 주세요.',
               SignUpResult.signedIn => null,
             };
-            // Resetting the form reports an empty email field, which clears
-            // any resend address, so the address is kept after the reset.
-            _resetFormKeepingEmail();
             if (result == SignUpResult.emailVerificationRequired) {
               _resendEmail = email;
             }
@@ -313,8 +318,11 @@ class _AuthScreenState extends State<AuthScreen> {
                               onChanged: (value) => setState(() {
                                 _emailServerError = null;
                                 _error = null;
-                                // A different address has no pending
-                                // confirmation to resend.
+                                // A different address has no signup notice
+                                // and no pending confirmation to resend.
+                                if (value.trim() != _messageEmail) {
+                                  _message = null;
+                                }
                                 if (value.trim() != _resendEmail) {
                                   _clearResend();
                                 }

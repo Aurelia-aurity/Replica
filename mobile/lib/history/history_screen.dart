@@ -128,6 +128,61 @@ String? conversationTitle(
   return conversation.personaName;
 }
 
+/// Shown before a new conversation when the partner has no record the
+/// records tab shows as "반영됨" (#137).
+const noConfirmedRecordNotice = '아직 확정 기록이 없어요. 기록을 올리거나 확인해주세요.';
+
+/// Shown when it could not be told whether the partner has such a record.
+const recordCheckFailedNotice = '기록을 확인하지 못했어요. 다시 시도해 주세요.';
+
+/// Checks, before a new conversation, that the partner has a confirmed
+/// record ([hasConfirmedRecord]). True means the conversation may start
+/// (the caller still checks that [context] is mounted).
+///
+/// Without one, [noConfirmedRecordNotice] is shown: 확인 runs [onShowRecords]
+/// (the records tab), 취소 or dismissing it runs [onCancel] (home). When the
+/// check fails it is not taken for "no records": [onCheckFailed] runs instead
+/// (a retry notice). Nothing runs once [context] is gone.
+Future<bool> checkRecordsBeforeChat(
+  BuildContext context, {
+  required Future<bool> Function() hasConfirmedRecord,
+  required VoidCallback onShowRecords,
+  required VoidCallback onCancel,
+  required VoidCallback onCheckFailed,
+}) async {
+  final bool confirmed;
+  try {
+    confirmed = await hasConfirmedRecord();
+  } catch (_) {
+    if (context.mounted) onCheckFailed();
+    return false;
+  }
+  if (confirmed) return true;
+  if (!context.mounted) return false;
+  final showRecords = await showDialog<bool>(
+    context: context,
+    // Keep the dialog in the account's navigation tree so it closes with
+    // that tree when the session ends.
+    useRootNavigator: false,
+    builder: (dialogContext) => AlertDialog(
+      content: const Text(noConfirmedRecordNotice),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('취소'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('확인'),
+        ),
+      ],
+    ),
+  );
+  if (!context.mounted) return false;
+  showRecords == true ? onShowRecords() : onCancel();
+  return false;
+}
+
 /// Starts a conversation with [persona] (the partner picked on the home card)
 /// after the AI notice, then opens it.
 Future<void> startConversation(
@@ -168,9 +223,27 @@ class HistoryScreen extends StatefulWidget {
     this.bottomNavigationBar,
     this.selectedPersona,
     this.partners = const [],
+    this.hasConfirmedRecord,
+    this.onShowRecords,
+    this.onGoHome,
+    this.onRecordCheckFailed,
   });
   final ConversationService service;
   final Widget? bottomNavigationBar;
+
+  /// Whether a partner has a confirmed record, asked before a new
+  /// conversation ([checkRecordsBeforeChat]). Null skips the check (demo).
+  final Future<bool> Function(Persona persona)? hasConfirmedRecord;
+
+  /// Opens the records tab (확인 on [noConfirmedRecordNotice]).
+  final VoidCallback? onShowRecords;
+
+  /// Opens the home tab (취소 on [noConfirmedRecordNotice]).
+  final VoidCallback? onGoHome;
+
+  /// Shows [recordCheckFailedNotice] with a retry, so the home screen can
+  /// close it when this tab is left. Null shows it here.
+  final void Function(VoidCallback retry)? onRecordCheckFailed;
 
   /// Partner picked on the home card. New conversations are started with it.
   /// Null while there is no partner (or it is not loaded): nothing can be
@@ -240,6 +313,28 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
     setState(() => _starting = true);
     try {
+      final hasConfirmedRecord = widget.hasConfirmedRecord;
+      if (hasConfirmedRecord != null &&
+          !await checkRecordsBeforeChat(
+            context,
+            hasConfirmedRecord: () => hasConfirmedRecord(persona),
+            onShowRecords: () => widget.onShowRecords?.call(),
+            onCancel: () => widget.onGoHome?.call(),
+            onCheckFailed: () {
+              // This screen is gone once its tab is left.
+              void retry() {
+                if (mounted) _start();
+              }
+
+              final show = widget.onRecordCheckFailed;
+              show != null
+                  ? show(retry)
+                  : _notice(recordCheckFailedNotice, retry: retry);
+            },
+          )) {
+        return;
+      }
+      if (!mounted) return;
       final voice = await showModalBottomSheet<bool>(
         context: context,
         backgroundColor: Colors.white,
@@ -303,9 +398,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       final selected = widget.selectedPersona;
       final name = conversationTitle(
         latest,
-        widget.partners.isNotEmpty
-            ? widget.partners
-            : [?selected],
+        widget.partners.isNotEmpty ? widget.partners : [?selected],
       );
       if (name == null) {
         _notice(partnerMissingNotice);
@@ -319,7 +412,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
       if (mounted) await _load();
     } catch (_) {
-      if (mounted) _notice('대화를 불러오지 못했어요.', retry: () => _open(item));
+      if (mounted) {
+        _notice(
+          '대화를 불러오지 못했어요.',
+          // The notice can outlive this screen (another tab).
+          retry: () {
+            if (mounted) _open(item);
+          },
+        );
+      }
     } finally {
       if (mounted) setState(() => _opening = null);
     }
@@ -336,6 +437,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     _confirming = true;
     final confirmed = await showDialog<bool>(
       context: context,
+      // Keep the dialog in the account's navigation tree so it closes with
+      // that tree when the session ends.
+      useRootNavigator: false,
       builder: (context) => AlertDialog(
         title: const Text('대화를 삭제할까요?'),
         content: Text(

@@ -18,6 +18,50 @@ enum ReviewProfileState {
   failed,
 }
 
+/// Whitespace as the server's Python `str.strip()` sees it. Dart's `trim()`
+/// differs slightly (it also removes U+FEFF and keeps U+001C–U+001F).
+const _serverWhitespace = {
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, //
+  0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+  0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+};
+
+/// Removes leading and trailing whitespace as the server does, for speaker
+/// names read from a file and compared with the stored ones.
+String stripLikeServer(String text) {
+  final runes = text.runes.toList();
+  var start = 0, end = runes.length;
+  while (start < end && _serverWhitespace.contains(runes[start])) {
+    start++;
+  }
+  while (end > start && _serverWhitespace.contains(runes[end - 1])) {
+    end--;
+  }
+  return String.fromCharCodes(runes.sublist(start, end));
+}
+
+/// Whether [text] has nothing but whitespace, as the server sees it.
+bool isBlankLikeServer(String text) =>
+    text.runes.every(_serverWhitespace.contains);
+
+/// Whether two speaker names (or two missing ones) are the same for the
+/// server.
+bool sameSpeakerName(String? a, String? b) =>
+    a == null || b == null ? a == b : stripLikeServer(a) == stripLikeServer(b);
+
+/// The speaker pair stored on a record (`target_speaker`, `provider_speaker`).
+class StoredSpeakers {
+  const StoredSpeakers({this.target, this.provider});
+  final String? target;
+  final String? provider;
+
+  /// Whether [target] and [provider] are the stored pair, comparing names
+  /// after removing surrounding whitespace as the server does.
+  bool matches(String? target, String? provider) =>
+      sameSpeakerName(this.target, target) &&
+      sameSpeakerName(this.provider, provider);
+}
+
 class RecordEntry {
   const RecordEntry({
     required this.id,
@@ -32,6 +76,7 @@ class RecordEntry {
     ReviewProfileState? personalization,
     this.confirmedAt,
     this.errorCode,
+    this.speakers,
   }) : personalization =
            personalization ??
            (confirmed ||
@@ -57,11 +102,23 @@ class RecordEntry {
   /// Safe failure code from the server record (never a raw message).
   final String? errorCode;
 
+  /// The speakers the server stored for a KakaoTalk record; null when the
+  /// record object did not carry the fields.
+  final StoredSpeakers? speakers;
+
   /// Saved successfully according to the current UI completion rule.
   bool get confirmed => personalization == ReviewProfileState.reflected;
 
+  /// `/uploaded` refused the speakers (`error_code: speaker_*`) and the record
+  /// waits in `uploading` for the user to choose them. Not in progress: it
+  /// does not move until the user opens it.
+  bool get needsSpeakerCheck =>
+      status == RecordStatus.uploading &&
+      (errorCode?.startsWith('speaker_') ?? false);
+
   bool get inProgress =>
       !confirmed &&
+      !needsSpeakerCheck &&
       (status == RecordStatus.uploading ||
           status == RecordStatus.uploaded ||
           status == RecordStatus.processing ||
@@ -86,6 +143,7 @@ class RecordEntry {
     personalization: personalization ?? this.personalization,
     confirmedAt: confirmedAt ?? this.confirmedAt,
     errorCode: errorCode ?? this.errorCode,
+    speakers: speakers,
   );
 
   RecordEntry withTextConfirmed() => copyWith(textConfirmed: true);
@@ -98,10 +156,23 @@ class RecordEntry {
     createdAt: DateTime.parse(json['created_at'] as String),
     sizeBytes: json['size_bytes'] as int?,
     errorCode: json['error_code'] as String?,
+    speakers:
+        json.containsKey('target_speaker') ||
+            json.containsKey('provider_speaker')
+        ? StoredSpeakers(
+            target: json['target_speaker'] as String?,
+            provider: json['provider_speaker'] as String?,
+          )
+        : null,
   );
 
   String get statusLabel => switch (status) {
-    RecordStatus.uploading => kind == RecordKind.audio ? '전사 중' : '반영 중',
+    RecordStatus.uploading =>
+      needsSpeakerCheck
+          ? '확인 필요'
+          : kind == RecordKind.audio
+          ? '전사 중'
+          : '반영 중',
     RecordStatus.uploaded || RecordStatus.processing =>
       confirmed
           ? '반영됨'
@@ -149,13 +220,25 @@ class RecordPolicy {
   const RecordPolicy({
     required this.maxBytes,
     required this.consentVersion,
-    this.sendSpeakerSelection = false,
+    this.sendSpeakerSelection = true,
   });
+
+  /// The real record service's policy. The size is the app-backend contract's
+  /// limit (25 MiB; larger files get 413 `FILE_TOO_LARGE`). The consent version
+  /// is the app's label for its current consent text, kept until the wording
+  /// and its version are agreed (#103).
+  static const contract = RecordPolicy(
+    maxBytes: 26214400,
+    consentVersion: 'records-personalization-v1',
+  );
   final int maxBytes;
   final String consentVersion;
 
-  /// The draft reservation has no speaker fields. Enable only after the app and
-  /// backend agree on them; until then the selection stays on the device.
+  /// Sends `target_speaker` (and `provider_speaker` when the chat has two or
+  /// more speakers) with the reservation, as the app-backend contract
+  /// specifies. Turn it off to keep the first selection on the device only;
+  /// speakers chosen again because the server asked for them (422
+  /// `SPEAKER_*`) are sent with `/uploaded` either way.
   final bool sendSpeakerSelection;
   String? validate(RecordFile file) {
     if (!const ['txt', 'wav', 'mp3', 'm4a'].contains(file.extension)) {
@@ -173,6 +256,61 @@ class RecordPolicy {
 }
 
 enum UploadStage { reserve, transfer, complete, done }
+
+/// Where and how one original file is sent: the signed upload information
+/// `POST /records` returns as `upload`. The app adds no URL, bucket path or
+/// authorization header of its own.
+class RecordUploadTarget {
+  const RecordUploadTarget({
+    required this.url,
+    this.method = 'PUT',
+    this.headers = const {},
+    this.expiresAt,
+  });
+
+  /// Reads the reservation's `upload` object; throws [FormatException] when a
+  /// field is missing or has the wrong type.
+  factory RecordUploadTarget.fromJson(Object? json) {
+    if (json is! Map) throw const FormatException('upload is not an object');
+    final url = json['url'];
+    final method = json['method'];
+    final headers = json['headers'] ?? const <String, Object?>{};
+    final expiresAt = json['expires_at'];
+    final parsed = url is String ? Uri.tryParse(url) : null;
+    if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) {
+      throw const FormatException('upload.url is not an absolute URL');
+    }
+    if (method is! String || method.isEmpty) {
+      throw const FormatException('upload.method is missing');
+    }
+    if (headers is! Map ||
+        headers.entries.any((e) => e.key is! String || e.value is! String)) {
+      throw const FormatException('upload.headers is not a string map');
+    }
+    if (expiresAt is! String) {
+      throw const FormatException('upload.expires_at is missing');
+    }
+    return RecordUploadTarget(
+      url: parsed,
+      method: method.toUpperCase(),
+      headers: Map.unmodifiable(headers.cast<String, String>()),
+      expiresAt: DateTime.parse(expiresAt),
+    );
+  }
+
+  final Uri url;
+  final String method;
+  final Map<String, String> headers;
+
+  /// After this the signature no longer works and the record is reserved
+  /// again with the same ID for a new one.
+  final DateTime? expiresAt;
+
+  bool expiredAt(DateTime now, {Duration margin = Duration.zero}) {
+    final end = expiresAt;
+    return end != null && !now.add(margin).isBefore(end);
+  }
+}
 
 /// Raised inside an upload when the user cancelled it.
 class UploadCancelled implements Exception {
@@ -205,11 +343,57 @@ class RecordUpload {
   final DateTime consentAt;
   final String consentVersion;
 
-  /// Chosen on SC-04 for KakaoTalk exports. Names stay in memory only.
-  final String? targetSpeaker;
-  final String? providerSpeaker;
+  /// A new record (new ID) for the same file, consent and speaker choice,
+  /// for when the stored original cannot be fixed under this record.
+  RecordUpload restart() => RecordUpload(
+    file: file,
+    consentAt: consentAt,
+    consentVersion: consentVersion,
+    targetSpeaker: targetSpeaker,
+    providerSpeaker: providerSpeaker,
+  );
+
+  /// Chosen on SC-04 for KakaoTalk exports. Names stay in memory only. They
+  /// change when the server asks to choose again after the upload.
+  String? targetSpeaker;
+  String? providerSpeaker;
+
+  /// The speakers were chosen again after the server refused them, so the
+  /// next `/uploaded` carries them (an explicit null clears a value).
+  bool speakersChanged = false;
+
+  /// The record was already confirmed with other speakers than this upload's
+  /// choice (for example by another device). It is stored, but not with the
+  /// chosen speakers, which this upload cannot change. [storedSpeakers] holds
+  /// what the server keeps when it said so.
+  bool speakerConflict = false;
+  StoredSpeakers? storedSpeakers;
+
+  /// `/uploaded` is being asked whether an earlier transfer already stored
+  /// the file. Cancelling is locked meanwhile: the answer may finish the
+  /// record, and a finished record is never deleted.
+  bool confirming = false;
+
+  /// Body of `POST /records/{id}/uploaded`. Leaving the keys out keeps the
+  /// reserved values. Speakers chosen again are always sent: the server asked
+  /// for them, even when [RecordPolicy.sendSpeakerSelection] kept the first
+  /// choice off the reservation.
+  Map<String, Object?> uploadedJson() => speakersChanged
+      ? {'target_speaker': targetSpeaker, 'provider_speaker': providerSpeaker}
+      : const {};
   UploadStage stage = UploadStage.reserve;
   bool reservationRequested = false;
+
+  /// Signed upload information from the latest reservation, if it gave one.
+  RecordUploadTarget? uploadTarget;
+
+  /// The latest reservation answered `upload: null`: the original is already
+  /// in Storage, so it is not sent again.
+  bool originalStored = false;
+
+  /// A transfer was started, so the original may already be stored. The next
+  /// attempt asks `/uploaded` first instead of sending the file again.
+  bool transferStarted = false;
   final cancelToken = UploadCancelToken();
 
   /// Bytes handed to the transport for the current transfer attempt.

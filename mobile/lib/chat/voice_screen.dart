@@ -393,6 +393,9 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       {
         final accepted = await showDialog<bool>(
           context: context,
+          // Keep the dialog in the account's navigation tree so it closes
+          // with that tree when the session ends.
+          useRootNavigator: false,
           builder: (context) => AlertDialog(
             title: const Text('합성한 목소리예요'),
             content: Text(

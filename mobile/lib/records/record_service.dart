@@ -5,6 +5,20 @@ import 'record_playback.dart';
 import 'record_review.dart';
 import 'transcript_segments.dart';
 
+/// The server refused the speaker values for the uploaded file (422
+/// `SPEAKER_REQUIRED` · `SPEAKER_NOT_FOUND` · `SPEAKER_NOT_ALLOWED`).
+bool isSpeakerFailure(BackendFailure failure) => const {
+  'SPEAKER_REQUIRED',
+  'SPEAKER_NOT_FOUND',
+  'SPEAKER_NOT_ALLOWED',
+}.contains(failure.code);
+
+/// [RecordService.hasConfirmedRecord] could not tell: no record was
+/// confirmed, and the confirmation of at least one could not be looked up.
+class RecordCheckIncomplete implements Exception {
+  const RecordCheckIncomplete();
+}
+
 abstract class RecordService
     implements RecordReviewService, RecordDeletionService {
   @override
@@ -37,6 +51,14 @@ abstract class RecordService
   bool get isPreview;
   RecordPolicy get policy;
   Future<List<RecordEntry>> list();
+
+  /// Whether the partner has a record the records tab shows as "반영됨"
+  /// ([RecordEntry.confirmed]); a new conversation needs one. Throws when
+  /// that cannot be told ([RecordCheckIncomplete] or a failed request), so a
+  /// failed check is never taken for "no records".
+  Future<bool> hasConfirmedRecord() async =>
+      (await list()).any((record) => record.confirmed);
+
   // Implementations reconcile ambiguous responses using upload.id before retry.
   // A successful step advances the stage; completed steps are never resent.
   // Report transfer progress with upload.reportProgress and stop with
@@ -50,6 +72,20 @@ abstract class RecordService
   bool get canRetryProcessing => false;
   Future<void> retryProcessing(String id) =>
       throw UnsupportedError('Retry API not agreed');
+
+  /// `GET /records/{id}`; null when the record is not found (404).
+  Future<RecordEntry?> fetchRecord(String recordId) =>
+      throw UnsupportedError('Record lookup not connected');
+
+  /// `POST /records/{id}/uploaded` for a record waiting at a speaker check.
+  /// Without [speakers] the server reads the file again and its 422 carries
+  /// `error.speakers`; with them the choice is sent (null clears a value).
+  /// The server re-reads the whole original, so call it only when the user
+  /// opens the record, never for list refreshes or polling.
+  Future<void> completeUpload(
+    String recordId, {
+    Map<String, String?>? speakers,
+  }) => throw UnsupportedError('Upload completion not connected');
 
   /// Whether the original audio of a record can be played in the app.
   bool get canPlayOriginal => false;
@@ -380,6 +416,8 @@ class SessionRecordService extends RecordService {
   @override
   Future<List<RecordEntry>> list() => backend.run(delegate.list);
   @override
+  Future<bool> hasConfirmedRecord() => backend.run(delegate.hasConfirmedRecord);
+  @override
   Future<void> upload(RecordUpload upload, void Function() onStageChanged) =>
       backend.run(() => delegate.upload(upload, onStageChanged));
   @override
@@ -388,4 +426,13 @@ class SessionRecordService extends RecordService {
   @override
   Future<void> retryProcessing(String id) =>
       backend.run(() => delegate.retryProcessing(id));
+  @override
+  Future<RecordEntry?> fetchRecord(String recordId) =>
+      backend.run(() => delegate.fetchRecord(recordId));
+  @override
+  Future<void> completeUpload(
+    String recordId, {
+    Map<String, String?>? speakers,
+  }) =>
+      backend.run(() => delegate.completeUpload(recordId, speakers: speakers));
 }

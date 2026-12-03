@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:mobile/auth/auth_gate.dart';
 import 'package:mobile/auth/preview_auth_service.dart';
 import 'package:mobile/chat/chat_screen.dart';
 import 'package:mobile/chat/chat_service.dart';
@@ -9,6 +11,8 @@ import 'package:mobile/profile/persona_models.dart';
 import 'package:mobile/profile/persona_name_screen.dart';
 import 'package:mobile/profile/persona_service.dart';
 import 'package:mobile/profile/speech_profile_screen.dart';
+import 'package:mobile/records/api_record_service.dart';
+import 'package:mobile/records/http_record_transport.dart';
 import 'package:mobile/records/record_models.dart';
 import 'package:mobile/records/record_review.dart';
 import 'package:mobile/records/record_service.dart';
@@ -34,6 +38,12 @@ class QuietChat implements ChatService {
   bool get isDemo => true;
   @override
   Future<String> reply(String message) async => '합성 답변';
+}
+
+/// Signed-in account that is not a preview login. Sends no request here.
+class _RealLoginAuth extends SyntheticAuth {
+  @override
+  bool get isPreview => false;
 }
 
 /// Preview records whose list is one record named [fileName].
@@ -501,6 +511,63 @@ void main() {
       final service = upload.controller.service as SessionRecordService;
       expect(service.delegate, same(services['p2']));
       expect(services.keys, ['p2']);
+    });
+
+    RecordService recordsTabService(WidgetTester tester) =>
+        (tester.widget<RecordsPanel>(find.byType(RecordsPanel)).controller.service
+                as SessionRecordService)
+            .delegate;
+
+    test('a real login uses the records API for each partner', () {
+      final auth = _RealLoginAuth();
+      addTearDown(auth.dispose);
+      final client = http.Client();
+      addTearDown(client.close);
+      final baseUrl = Uri.parse('https://api.example.test/');
+      RecordService build(String? personaId) => defaultRecordService(
+        auth: auth,
+        personaId: personaId,
+        client: () => client,
+        baseUrl: () => baseUrl,
+      );
+
+      final service = build('p2');
+      expect(service, isA<ApiRecordService>());
+      service as ApiRecordService;
+      expect(service.personaId, 'p2');
+      expect(service.auth, same(auth));
+      expect(service.client, same(client));
+      expect(service.baseUrl, baseUrl);
+      expect(service.policy, same(RecordPolicy.contract));
+      expect(service.policy.maxBytes, 26214400);
+      expect(service.fileTransport, isA<HttpRecordFileTransport>());
+      expect(
+        (service.fileTransport as HttpRecordFileTransport).client,
+        same(client),
+      );
+      // No partner: only account deletion, which is not agreed yet.
+      expect(build(null), isA<PreviewRecordService>());
+    });
+
+    test('a preview login never builds an HTTP client for records', () {
+      final auth = PreviewAuthService();
+      addTearDown(auth.dispose);
+      final service = defaultRecordService(
+        auth: auth,
+        personaId: 'p1',
+        client: () => fail('no client for a preview login'),
+        baseUrl: () => fail('no backend for a preview login'),
+      );
+      expect(service, isA<PreviewRecordService>());
+    });
+
+    testWidgets('a preview login keeps synthetic records', (tester) async {
+      await pumpApp(
+        tester,
+        factory: () => FakePersonaService(personas: const [mother]),
+      );
+      await openRecords(tester);
+      expect(recordsTabService(tester), isA<PreviewRecordService>());
     });
 
     testWidgets('picking another partner keeps the first one\'s record state', (
