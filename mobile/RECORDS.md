@@ -83,7 +83,7 @@ SC-03~SC-06 화면기획서(`레플리카 화면 기획서_ver.2`)와 2026-10-13
 
 ## API 연결
 
-실제 로그인에서는 `AuthGate`가 대화 상대마다 `ApiRecordService`를 만듭니다(`defaultRecordService`). 로그인의 인증 서비스, 대화·대화 상대 어댑터와 같은 HTTP 클라이언트(로그아웃·계정 전환 때 닫음), `BACKEND_BASE_URL`, 고른 상대 ID, `RecordPolicy.contract`(계약 한도 25 MiB = 26,214,400바이트)와 `HttpRecordFileTransport`를 씁니다. `RecordPolicy.contract`의 동의 버전 `records-personalization-v1`은 앱이 붙인 임시 값이며, 안내 문구와 버전은 #103에서 확정합니다. 대화 상대가 없을 때(`null`, 계정 전용 삭제)는 `DELETE /account`가 미정이라 미리보기 서비스를 두고, 실제 계정에서는 계정 삭제를 시작하지 않습니다. 대화 상대가 있으면 `ApiRecordService`가 계정 삭제를 지원하지 않으므로(`canDeleteAccount == false`) 삭제 범위와 미지원 안내만 보여 주고 요청을 보내지 않습니다. 더미 인증은 계속 합성 미리보기를 씁니다. 테스트·미리보기는 `ReplicaApp.recordServiceFactory`로 대화 상대 id(계정 전용은 `null`)마다 다른 서비스를 넣을 수 있고, 이때 HTTP 클라이언트의 생성·해제는 주입한 쪽에서 관리합니다. 백엔드 기록 API(PR #128)는 병합됐지만, Storage 버킷 `replica-records`(#120)가 준비되기 전에는 예약·업로드가 실패할 수 있습니다. 백엔드에 아직 없는 전사문·삭제 API를 부르는 화면은 실패와 재시도를 보여 주는 것이 정상입니다.
+실제 로그인에서는 `AuthGate`가 대화 상대마다 `ApiRecordService`를 만듭니다(`defaultRecordService`). 로그인의 인증 서비스, 대화·대화 상대 어댑터와 같은 HTTP 클라이언트(로그아웃·계정 전환 때 닫음), `BACKEND_BASE_URL`, 고른 상대 ID, `RecordPolicy.contract`(계약 한도 25 MiB = 26,214,400바이트)와 `HttpRecordFileTransport`를 씁니다. `RecordPolicy.contract`의 동의 버전 `records-personalization-v1`은 앱이 붙인 임시 값이며, 안내 문구와 버전은 #103에서 확정합니다. 대화 상대가 없을 때(`null`, 계정 전용 삭제)는 `DELETE /account`가 미정이라 미리보기 서비스를 두고, 실제 계정에서는 계정 삭제를 시작하지 않습니다. 대화 상대가 있으면 `ApiRecordService`가 계정 삭제를 지원하지 않으므로(`canDeleteAccount == false`) 삭제 범위와 미지원 안내만 보여 주고 요청을 보내지 않습니다. 더미 인증은 계속 합성 미리보기를 씁니다. 테스트·미리보기는 `ReplicaApp.recordServiceFactory`로 대화 상대 id(계정 전용은 `null`)마다 다른 서비스를 넣을 수 있고, 이때 HTTP 클라이언트의 생성·해제는 주입한 쪽에서 관리합니다. 백엔드 기록 API(PR #128)는 병합됐고 Storage 버킷 `replica-records`도 있습니다(PR #128에서 DB 담당이 개발 환경으로 확인). 다만 이 앱으로 실제 서버에 올려 보는 통합 검증은 아직 하지 않았습니다. 백엔드에 아직 없는 전사문·삭제 API를 부르는 화면은 실패와 재시도를 보여 주는 것이 정상입니다.
 
 | 단계 | 계약에 따른 동작 |
 | --- | --- |
@@ -136,7 +136,7 @@ SC-03~SC-06 화면기획서(`레플리카 화면 기획서_ver.2`)와 2026-10-13
 
 | 항목 | 현재 앱의 처리 | 계약 상태·남은 일 |
 | --- | --- | --- |
-| 원본 파일 업로드 방식·인증 | 예약 응답의 `upload`로 Storage에 직접 `PUT`, 만료·거절 시 같은 ID로 재예약 | 계약: 서명 업로드와 `/uploaded` 완료 알림. 남은 일: 실제 Storage로 확인(버킷 `replica-records` 미생성 #120, 만료된 서명 응답 미확인) |
+| 원본 파일 업로드 방식·인증 | 예약 응답의 `upload`로 Storage에 직접 `PUT`, 만료·거절 시 같은 ID로 재예약 | 계약: 서명 업로드와 `/uploaded` 완료 알림. 버킷 `replica-records`는 있으며, PR #128에서 DB 담당이 개발 환경으로 서명 `PUT` → `/uploaded` 200, 원본 없음·크기 불일치 409, 원본이 있는 재예약의 `upload: null`을 확인함(2026-12-01, `657518a`). 남은 일: 만료된 서명 주소의 응답 확인(#120), 이 앱으로 실제 Storage에 올리는 통합 검증 |
 | 지원 형식·최대 용량 | 형식 4종 고정, 실제 서비스(`RecordPolicy.contract`)와 미리보기 모두 한도 25 MiB | 계약: `.txt`·`.wav`·`.mp3`·`.m4a`, 25 MiB(26,214,400바이트), 초과는 413 `FILE_TOO_LARGE`. 앱은 같은 값을 쓰므로 남은 일 없음 |
 | 전사 구간·타임스탬프·화자 | 있으면 표시, 없으면 줄 단위 | 계약에 없음. 제안: 텍스트 버전 객체에 `segments[{text,start_ms,end_ms,speaker,uncertain_words}]` 추가. 이어 붙인 `text`가 `content`와 같아야 함 |
 | 원본 음성 조회 | 재생 연결 전 안내 | 계약에 없음. 제안: 인증된 재생용(서명) URL 발급 |
