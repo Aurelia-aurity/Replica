@@ -47,6 +47,27 @@ RecordService defaultRecordService({
   );
 }
 
+/// Record consents of the account for SC-12. A real login asks the backend
+/// (`GET /records` without `persona_id`) with that login's HTTP [client]; a
+/// preview login gets null, and the settings list the preview records it
+/// holds instead.
+///
+/// [client] and [baseUrl] are only read for a real login.
+ConsentHistoryService? defaultConsentHistory({
+  required AuthService auth,
+  required http.Client Function() client,
+  required Uri Function() baseUrl,
+}) {
+  if (auth.isPreview) return null;
+  return ApiConsentHistoryService(
+    ApiClient(
+      backend: BackendService(auth),
+      baseUrl: baseUrl(),
+      client: client(),
+    ),
+  );
+}
+
 /// Each account owns a separate navigation tree, including dialogs and drafts.
 class AuthGate extends StatefulWidget {
   const AuthGate({
@@ -221,16 +242,11 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
                     _accountDeletedFor(records, generation),
                 history: _conversationService(),
                 personas: _personaController(),
-                // A preview login lists its own preview records instead.
-                consentHistory: widget.auth.isPreview
-                    ? null
-                    : ApiConsentHistoryService(
-                        ApiClient(
-                          backend: BackendService(widget.auth),
-                          baseUrl: AppConfig.fromEnvironment().backendBaseUrl,
-                          client: _client,
-                        ),
-                      ),
+                consentHistory: defaultConsentHistory(
+                  auth: widget.auth,
+                  client: () => _client,
+                  baseUrl: () => AppConfig.fromEnvironment().backendBaseUrl,
+                ),
                 accountEmail: widget.auth.identity!.email,
                 accountCreatedAt: widget.auth.identity!.createdAt,
                 onSignOut: widget.auth.signOut,

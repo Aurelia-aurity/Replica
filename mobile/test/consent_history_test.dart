@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mobile/auth/auth_gate.dart';
 import 'package:mobile/auth/preview_auth_service.dart';
 import 'package:mobile/main.dart';
 import 'package:mobile/profile/persona_models.dart';
@@ -36,6 +37,44 @@ Map<String, Object?> recordJson(
   'created_at': '2026-11-03T05:20:00Z',
   'updated_at': '2026-11-03T05:20:00Z',
 };
+
+/// An account signed in with the real (non-preview) services.
+class _RealLoginAuth extends SyntheticAuth {
+  @override
+  bool get isPreview => false;
+}
+
+/// Preview records of one account whose list can be held: while [gate] is
+/// set, `list()` waits for it, then answers with the records uploaded so far.
+class _HeldRecords extends PreviewRecordService {
+  Completer<void>? gate;
+
+  @override
+  Future<List<RecordEntry>> list() async {
+    final held = gate;
+    if (held != null) await held.future;
+    return super.list();
+  }
+}
+
+Future<void> uploadPreview(
+  WidgetTester tester,
+  PreviewRecordService records,
+  String name,
+) => tester.runAsync(
+  () => records.upload(
+    RecordUpload(
+      file: RecordFile(
+        name: name,
+        sizeBytes: 10,
+        openRead: () => Stream.value(List.filled(10, 65)),
+      ),
+      consentAt: DateTime.utc(2026, 11, 3, 5, 20),
+      consentVersion: records.policy.consentVersion,
+    ),
+    () {},
+  ),
+);
 
 /// Pages answered in order; a [Completer] holds its page until completed, an
 /// error is thrown.
@@ -368,20 +407,7 @@ void main() {
     );
     final records = PreviewRecordService();
     final consentAt = DateTime.utc(2026, 11, 3, 5, 20);
-    await tester.runAsync(
-      () => records.upload(
-        RecordUpload(
-          file: RecordFile(
-            name: 'synthetic.txt',
-            sizeBytes: 10,
-            openRead: () => Stream.value(List.filled(10, 65)),
-          ),
-          consentAt: consentAt,
-          consentVersion: records.policy.consentVersion,
-        ),
-        () {},
-      ),
-    );
+    await uploadPreview(tester, records, 'synthetic.txt');
     await tester.pumpWidget(
       ReplicaApp(
         authService: auth,
@@ -401,5 +427,150 @@ void main() {
     expect(find.text('synthetic.txt'), findsOneWidget);
     expect(find.text(consentLine(consentAt)), findsOneWidget);
     expect(find.text('동의 정보 미제공'), findsNothing);
+  });
+
+  testWidgets(
+    'a late answer for the previous account never shows after switching',
+    (tester) async {
+      final auth = PreviewAuthService();
+      addTearDown(auth.dispose);
+      final [first, second] = PreviewAuthService.emails;
+      await auth.signIn(first, PreviewAuthService.password);
+      final byAccount = {first: _HeldRecords(), second: _HeldRecords()};
+      await uploadPreview(tester, byAccount[first]!, 'first-account.txt');
+      await tester.pumpWidget(
+        ReplicaApp(
+          authService: auth,
+          personaServiceFactory: () => FakePersonaService(
+            personas: const [Persona(id: 'p1', name: '엄마')],
+          ),
+          recordServiceFactory: (id) => id == 'p1'
+              ? byAccount[auth.identity!.email]!
+              : PreviewRecordService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // The records tab creates the partner's records; then SC-12.
+      Future<void> goToSettings() async {
+        await tester.tap(find.widgetWithText(NavigationDestination, '기록'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(NavigationDestination, '설정'));
+        await tester.pumpAndSettle();
+      }
+
+      await goToSettings();
+      // The first account's list is held while its sheet is open.
+      final gate = byAccount[first]!.gate = Completer<void>();
+      await tester.tap(find.text('기록 사용 동의 내역'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('동의 내역을 불러오는 중이에요'), findsOneWidget);
+
+      await auth.signIn(second, PreviewAuthService.password);
+      await tester.pumpAndSettle();
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('first-account.txt'), findsNothing);
+      expect(find.text('동의 내역을 불러오는 중이에요'), findsNothing);
+
+      await goToSettings();
+      await openMenu(tester, '기록 사용 동의 내역');
+      expect(find.text('아직 올린 기록이 없어요'), findsOneWidget);
+      expect(find.text('first-account.txt'), findsNothing);
+    },
+  );
+
+  group('defaultConsentHistory', () {
+    test('a preview login asks no server', () async {
+      final auth = PreviewAuthService();
+      addTearDown(auth.dispose);
+      await auth.signIn(
+        PreviewAuthService.emails.first,
+        PreviewAuthService.password,
+      );
+      var clients = 0;
+      final service = defaultConsentHistory(
+        auth: auth,
+        client: () {
+          clients++;
+          return MockClient((_) async => jsonResponse({}));
+        },
+        baseUrl: () => Uri.parse('https://api.example.test/'),
+      );
+      expect(service, isNull);
+      expect(clients, 0);
+    });
+
+    test('a real login lists the whole account from the backend', () async {
+      final auth = _RealLoginAuth();
+      addTearDown(auth.dispose);
+      await auth.signIn(
+        PreviewAuthService.emails.first,
+        PreviewAuthService.password,
+      );
+      final requests = <http.Request>[];
+      final client = MockClient((request) async {
+        requests.add(request);
+        return jsonResponse({
+          'items': [recordJson('a')],
+          'limit': 50,
+          'offset': 0,
+        });
+      });
+      addTearDown(client.close);
+      final service = defaultConsentHistory(
+        auth: auth,
+        client: () => client,
+        baseUrl: () => Uri.parse('https://api.example.test/'),
+      );
+      expect(service, isA<ApiConsentHistoryService>());
+      final page = await service!.page(offset: 0);
+      expect(
+        requests.single.url.toString(),
+        'https://api.example.test/records?limit=50&offset=0',
+      );
+      expect(
+        requests.single.headers['Authorization'],
+        'Bearer synthetic-token',
+      );
+      expect(page.items.single.name, 'a.txt');
+      expect(page.nextOffset, isNull);
+    });
+
+    test('an answer that comes after an account change is refused', () async {
+      final auth = _RealLoginAuth();
+      addTearDown(auth.dispose);
+      final [first, second] = PreviewAuthService.emails;
+      await auth.signIn(first, PreviewAuthService.password);
+      final answer = Completer<http.Response>();
+      final client = MockClient((_) => answer.future);
+      addTearDown(client.close);
+      final service = defaultConsentHistory(
+        auth: auth,
+        client: () => client,
+        baseUrl: () => Uri.parse('https://api.example.test/'),
+      )!;
+      final page = service.page(offset: 0);
+      await Future<void>.delayed(Duration.zero);
+      await auth.signIn(second, PreviewAuthService.password);
+      answer.complete(
+        jsonResponse({
+          'items': [recordJson('first-account')],
+          'limit': 50,
+          'offset': 0,
+        }),
+      );
+      await expectLater(
+        page,
+        throwsA(
+          isA<BackendFailure>().having(
+            (f) => f.kind,
+            'kind',
+            BackendFailureKind.staleSession,
+          ),
+        ),
+      );
+    });
   });
 }
