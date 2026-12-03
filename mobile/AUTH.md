@@ -4,14 +4,10 @@
 
 사용자 요청에 따라 **mobile/만 구현**합니다. 백엔드 서버, DB 테이블, RLS 정책, 원격 프로젝트 설정은 변경하지 않습니다. 실제 인증 환경 검증과 백엔드 담당 합의는 후속 작업입니다.
 
-## PR #24와 브랜치 관계
+## 작업 배경
 
-- #4의 [PR #24](https://github.com/Aurelia-aurity/Replica/pull/24)는 미병합 초안입니다.
-- 최초 작업 브랜치: `feat/8-email-auth-session`. PR 제출 브랜치: `feat/8-auth-ui-session-flow`.
-- 시작 커밋: PR #24의 `2b60ebaf4b98e0dbc3019700f7bd0152d3f8216d`.
-- #8 변경만 확인: `git diff feat/4-flutter-chat-scaffold -- mobile/`.
-- PR #24 브랜치에는 #8 변경을 커밋하거나 푸시하지 않습니다. #24 병합 전 main과 비교하면 #4 변경도 함께 보입니다. 추후 PR은 #24 브랜치를 비교 기준으로 삼거나, #24 병합 후 main 위로 #8 변경을 재배치합니다.
-- `main.dart`에 인증 게이트를 추가하고 홈의 계정 버튼에 로그아웃을 연결합니다. 기존 `ChatService`는 데모로 유지합니다.
+- #4의 [PR #24](https://github.com/Aurelia-aurity/Replica/pull/24)(Flutter 앱 기반)는 `main`에 병합됐습니다(`2b08146`). #8 작업은 병합 전 PR #24의 `2b60ebaf4b98e0dbc3019700f7bd0152d3f8216d`에서 시작했습니다(작업 브랜치 `feat/8-email-auth-session`, PR 제출 브랜치 `feat/8-auth-ui-session-flow`).
+- `main.dart`에 인증 게이트를 추가했습니다. 로그아웃은 처음에 홈의 계정 버튼에 연결했고, 지금은 홈 계정 버튼으로 여는 설정 화면(SC-12)에 있습니다([SC12.md](SC12.md)).
 - 대화 진입 테스트에서 기존 AI 안내 시트의 `DecoratedBox`가 `CheckboxListTile`의 Material 배경을 가리는 Flutter 오류를 발견해 배경을 `Material`로 최소 수정했습니다.
 
 ## 연결 없이 화면 확인
@@ -31,7 +27,7 @@ flutter run -d <기기ID> --dart-define-from-file=config/dev.android.json
 | preview.a@example.com | Replica123! |
 | preview.b@example.com | Replica123! |
 
-가입 화면에서는 이메일·비밀번호·비밀번호 확인·필수 개인 기록 처리 동의를 검사하고 완료 안내만 표시합니다. 계정을 생성하거나 동의를 저장하지 않습니다. 홈의 계정 버튼에서 로그아웃 또는 ‘세션 만료 확인 (미리보기)’를 누르면 로그인 화면으로 돌아갑니다. 대화 도중 만료와 늦게 도착한 응답은 자동 테스트로 검사합니다.
+가입 화면에서는 이메일·비밀번호·비밀번호 확인·필수 개인 기록 처리 동의를 검사하고 완료 안내만 표시합니다. 계정을 생성하거나 동의를 저장하지 않습니다. 홈의 계정 버튼으로 설정(SC-12)을 연 뒤 로그아웃 또는 ‘세션 만료 확인 (미리보기)’를 누르면 로그인 화면으로 돌아갑니다. 대화 도중 만료와 늦게 도착한 응답은 자동 테스트로 검사합니다.
 
 ## 실제 인증 연결
 
