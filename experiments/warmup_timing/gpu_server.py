@@ -1,5 +1,6 @@
 """Measurement-only process wrapper; new metrics require a new frozen protocol."""
 import argparse
+from contextvars import ContextVar
 import json
 import logging
 import os
@@ -40,8 +41,8 @@ class Events(logging.Handler):
 
 
 class ObservedService(server.Service):
-    def __init__(self, events):
-        super().__init__()
+    def __init__(self, events, *, deadline_seconds=None):
+        super().__init__(deadline_seconds=deadline_seconds)
         self.events = events
         self.jobs = []
         self.jobs_lock = threading.Lock()
@@ -73,12 +74,64 @@ class ObservedHandler(server.Handler):
         self.respond(200, {"idle": idle})
 
 
+class GenerationObserver:
+    """Wrap only the experiment engine; retain decoder metadata before persona parsing."""
+    def __init__(self, engine, events, forced_ids):
+        self.engine = engine
+        self.events = events
+        self.forced_ids = forced_ids
+        self.tokenizer = engine.tokenizer
+        self.system_prompt = engine.system_prompt
+        self.context_limit = engine.context_limit
+        self.minimum = ContextVar("measurement_minimum", default=None)
+        make_config = engine.generation_config
+
+        def config(**kwargs):
+            minimum = self.minimum.get()
+            if minimum is not None:
+                kwargs["min_new_tokens"] = minimum
+            return make_config(**kwargs)
+
+        engine.generation_config = config
+
+    def generate(self, request, prepared):
+        minimum = 160 if request.request_id in self.forced_ids else None
+        if minimum is not None and request.max_new_tokens != minimum:
+            raise ValueError("forced budget mismatch")
+        token = self.minimum.set(minimum)
+        try:
+            result = self.engine.generate(request, prepared)
+        finally:
+            self.minimum.reset(token)
+        self.events.save({"event": "decoder_result", "request_id": request.request_id,
+                          "min_new_tokens": minimum, "output_tokens": result.output_tokens,
+                          "finish_reason": result.finish_reason})
+        return result
+
+
+class GenerationService(ObservedService):
+    def __init__(self, events, forced_ids, *, deadline_seconds=None):
+        super().__init__(events, deadline_seconds=deadline_seconds)
+        self.forced_ids = forced_ids
+
+    def initialize(self, engine, *, persona_model_name=None):
+        super().initialize(engine, persona_model_name=persona_model_name)
+        self.persona_generator.engine = GenerationObserver(engine, self.events, self.forced_ids)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--arm", choices=("A", "B"), required=True)
+    parser.add_argument("--arm", choices=("A", "B", "NATURAL", "FORCED160", "DEADLINE"),
+                        required=True)
     parser.add_argument("--events", type=Path, required=True)
     parser.add_argument("--double", action="store_true")
+    parser.add_argument("--force-request-id", action="append", default=[])
+    parser.add_argument("--deadline-seconds", type=float)
     args = parser.parse_args()
+    generation = args.arm not in ("A", "B")
+    if (bool(args.force_request_id) != (args.arm in ("FORCED160", "DEADLINE"))
+            or (args.deadline_seconds is not None) != (args.arm == "DEADLINE")):
+        parser.error("arm does not match forced IDs or deadline")
     with args.events.open("x") as output:
         events = Events(output)
         logger = logging.getLogger("baseline.http")
@@ -88,17 +141,23 @@ def main():
         if args.arm == "A":
             # Benchmark control only; no production module/file is modified.
             inference_service.warmup = lambda engine, persona: None
-        service = ObservedService(events)
+        service = (GenerationService(events, frozenset(args.force_request_id),
+                                     deadline_seconds=args.deadline_seconds)
+                   if generation else ObservedService(events))
         server.Handler = ObservedHandler
         if args.double:
             from double_runtime import DoubleEngine
-            factory, model_name = DoubleEngine, "Qwen/Qwen3-8B"
+            factory = lambda: DoubleEngine(forced_delay=0.4 if args.arm == "DEADLINE" else 0)
+            model_name = "Qwen/Qwen3-8B"
         else:
             settings = baseline.read_settings(
                 baseline.DEFAULT_CONFIG, "measurement", os.environ["REPLICA_MODEL_PATH"])
             factory, model_name = lambda: Inference(settings), settings["model_id"]
         with server.Server(0, service) as httpd:
-            events.save({"event": "listener", "port": httpd.server_port, "arm": args.arm})
+            listener = {"event": "listener", "port": httpd.server_port, "arm": args.arm}
+            if generation:
+                listener["deadline_seconds"] = service.deadline_seconds
+            events.save(listener)
             service.start_loading(factory, persona_model_name=model_name)
             httpd.serve_forever(poll_interval=0.1)
 
