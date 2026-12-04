@@ -1,4 +1,5 @@
-"""Local #44 auth-seam and metadata-only logging checks; no deployment auth."""
+"""Loopback service authentication and metadata-only logging checks."""
+from functools import partial
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -103,6 +104,30 @@ def assert_private_logs(case, logs, status):
 
 
 class PersonaCallAuthTests(unittest.TestCase):
+    def test_configured_service_token_requires_one_matching_bearer(self):
+        token = "SYNTHETIC_SECRET_44"
+        engine = private_engine()
+        service = server.Service(
+            engine, auth=partial(server.allow_service, token=token),
+            persona_generator=PersonaInference(engine, "synthetic-model"),
+        )
+        with self.assertLogs(server.LOGGER, level="INFO") as logs, serving(
+                service, join_handlers=True) as port:
+            self.assertEqual(call(port, method="GET", path="/readyz"), (200, {"ready": True}))
+            self.assertEqual(call(port, private_request(), headers=HEADERS, path=PATH)[0], 200)
+            for headers in ({}, {"Authorization": f"Basic {token}"},
+                            {"Authorization": f"Bearer  {token}"},
+                            {"Authorization": "Bearer"},
+                            {"Authorization": "Bearer SYNTHETIC_WRONG"},
+                            {"Authorization": "Bearer SYNTHETIC_\u00e9"},
+                            {**HEADERS, "authorization": "Bearer SYNTHETIC_WRONG"}):
+                with self.subTest(headers=headers):
+                    self.assertEqual(call(port, private_request(), headers=headers, path=PATH),
+                                     (401, server.error_body(401)))
+        self.assertEqual(engine.calls, 1)
+        assert_private_logs(self, logs, 401)
+        self.assertNotIn(token, "\n".join(logs.output))
+
     def test_timing_privacy_rejects_payload_fields_and_string_metadata(self):
         timing = RequestTiming()
         with self.assertLogs(server.LOGGER, level="INFO") as logs:

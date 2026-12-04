@@ -1,8 +1,10 @@
 """Startup readiness and single-slot generation lifecycle."""
+import hmac
 import logging
 import math
 import threading
 import time
+from http.client import HTTPMessage
 from typing import assert_never
 
 from baseline_contract import error_body
@@ -18,9 +20,17 @@ from startup_warmup import warmup
 LOGGER = logging.getLogger("baseline.http")
 
 
-def allow_service(headers) -> int | None:
-    """Undecided authentication hook: return None, 401, or 403. No body parsing."""
-    return None
+def allow_service(headers: HTTPMessage, *, token: str | None = None) -> int | None:
+    """Require the configured Bearer token before reading the request body."""
+    if token is None:
+        return None
+    values = headers.get_all("Authorization", [])
+    if len(values) != 1 or not values[0].startswith("Bearer "):
+        return 401
+    presented = values[0].removeprefix("Bearer ")
+    if not presented or any(c.isspace() or c == "," for c in presented):
+        return 401
+    return None if hmac.compare_digest(presented.encode("latin-1"), token.encode("utf-8")) else 401
 
 
 class Job:

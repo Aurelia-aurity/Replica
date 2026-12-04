@@ -79,6 +79,11 @@ class FullLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await b.list_personas(), [])
         with self.assertRaises(NotFoundError):
             await b.get_persona(pid)
+        updated = await a.update_persona_addresses(pid, {"display_name": " 합성 호칭 "})
+        self.assertEqual((updated["display_name"], updated["data_revision"]),
+                         ("합성 호칭", persona["data_revision"]))
+        with self.assertRaises(NotFoundError):
+            await b.update_persona_addresses(pid, {"provider_address": "합성 다른 호칭"})
         session = await a.create_session(pid, ai_notice_ack_at=datetime.now(timezone.utc), title="합성 대화")
         sid = session["id"]
         self.assertEqual((await a.get_session(sid))["id"], sid)

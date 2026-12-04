@@ -10,6 +10,7 @@ from app import db
 from app.clients.llm import LLMResult
 from app.clients.storage import ObjectExists, SignedUpload, StorageUnavailable
 from app.core.errors import AppError
+from app.schemas.persona import PersonaPatch
 
 STAGE_FIELDS = {
     "stt": ("question_status", "stt_attempt", "stt_started_at", "stt_ms"),
@@ -50,7 +51,7 @@ class FakeUserDB:
             raise db.ConflictError(code="23505")
         now = _iso(_now())
         row = {"id": pid, "user_id": "u-secret", "name": name, "status": "active", "data_revision": 0,
-               "created_at": now, "updated_at": now}
+               "display_name": None, "provider_address": None, "created_at": now, "updated_at": now}
         self.personas[pid] = row
         return dict(row)
 
@@ -63,6 +64,13 @@ class FakeUserDB:
     async def list_personas(self, *, limit=50, offset=0):
         rows = sorted(self.personas.values(), key=lambda r: r["created_at"], reverse=True)
         return [dict(r) for r in rows[offset:offset + limit]]
+
+    async def update_persona_addresses(self, persona_id: UUID, fields: PersonaPatch):
+        row = self.personas.get(str(persona_id))
+        if row is None or row["user_id"] != "u-secret" or row["status"] != "active":
+            raise db.NotFoundError(code="P0002")
+        row.update(fields.model_dump(exclude_unset=True), updated_at=_iso(_now()))
+        return dict(row)
 
     async def create_session(self, persona_id, *, ai_notice_ack_at, title=None, session_id=None):
         await self.get_persona(persona_id)

@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     llm_mode: Literal["mock", "remote"] = "mock"
     # LLM_MODE=remote일 때만 쓴다. 시간 제한 수치는 GPU 측정과 합의 전이라 기본값을 두지 않는다.
     llm_server_url: str | None = None
-    llm_server_token: SecretStr | None = None  # 서비스 인증 방식은 #14 확인 후 확정. 지금은 Bearer로 보낸다.
+    llm_server_token: SecretStr | None = None  # AI 서버의 REPLICA_SERVICE_TOKEN과 같은 값. 설정하면 Bearer로 보낸다.
     llm_timeout_seconds: float | None = Field(default=None, gt=0)
     # DB에 기록하는 답변 모델 라벨. 서비스 모델은 Qwen/Qwen3-8B다(2026-11-10 PM 결정, #107).
     # 배포 때 GPU 서버의 REPLICA_MODEL_ID와 같은 값으로 맞춘다. 코드·.env.example·README의 기본값은 같아야 한다(#65).

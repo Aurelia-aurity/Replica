@@ -50,6 +50,7 @@ user_db = await db.for_user(access_token)
 | create_persona | name: str, *, persona_id: UUID 또는 None=None | Row, 대상 생성 |
 | get_persona | persona_id: UUID | Row, active 대상만 조회 |
 | list_personas | *, limit: int=50, offset: int=0 | list[Row] |
+| update_persona_addresses | persona_id: UUID 또는 str, fields: PersonaPatch 또는 호칭 매핑 | Row, 본인 소유의 active 대상 호칭만 수정 |
 | create_session | persona_id: UUID, *, ai_notice_ack_at: datetime, title: str 또는 None=None, session_id: UUID 또는 None=None | Row, 같은 사용자 active 대상의 대화방 생성 |
 | get_session | session_id: UUID | Row |
 | list_sessions | *, persona_id: UUID 또는 None=None, limit: int=50, offset: int=0 | list[Row] |
