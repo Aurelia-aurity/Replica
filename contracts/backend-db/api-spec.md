@@ -115,9 +115,100 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 
 | 함수 | 인자 (`*` 뒤는 이름을 지정해 호출) | 반환 | 동작·제약 |
 |---|---|---|---|
-| `request_record_deletion` | `record_id: UUID` | `Row` | 삭제 작업을 만들거나 재사용하고 기록을 즉시 `deleting`으로 전환. **실제 파일 삭제 완료가 아님** |
+| `request_record_deletion` | `record_id: UUID` | `Row` | 삭제 작업을 만들거나 재사용하고 기록을 즉시 `deleting`으로 전환. **실제 파일 삭제 완료가 아님**. 현재 구현은 기록 행을 먼저 조회해 없으면 `P0002`로 끝내므로, 응답을 잃은 뒤 행이 먼저 지워진 같은 요청을 202로 돌려주지 못합니다. 구현 후속에서 '검증된 소유자와 대상이 일치하는 열린 작업'을 먼저 조회해 있으면 기록 행 유무와 관계없이 그 작업을 변경 없이 돌려주고, 행도 열린 작업도 없거나 남의 대상이면 `P0002`가 되도록 보완합니다(제안) |
 | `get_deletion_job` | `job_id: UUID` | `Row` |  |
 | `list_deletion_jobs` | `*`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
+
+### 삭제 추가안 (#123)
+
+대화 상대·계정 삭제와 삭제 worker 처리를 위한 SQL 함수·열 제안입니다. 모두 `service_role`만 실행하고, 사용자 id는 백엔드가 검증한 값을 `p_user_id`로 넘깁니다. 상태 규칙의 기준은 앱↔백엔드 문서의 '삭제 작업의 상태와 처리 규칙'입니다. Python 함수 서명은 SQL 서명이 정해진 뒤 위 표에 추가합니다. 이 절의 표는 Python 함수 목록이 아니므로 함수 일치 시험의 대상이 아닙니다.
+
+#### `deletion_jobs` 추가 열 (제안)
+
+`status`는 기존 4종(`pending`·`running`·`failed`·`completed`)을 그대로 쓰고 새 상태를 만들지 않습니다. 자동 재시도를 기다리는 작업은 `pending`이며 `failed`는 자동 재시도를 다 쓴 최종 정지에만 씁니다.
+
+| 열 | 형식 | 설명 |
+|---|---|---|
+| next_attempt_at | timestamptz \| null | 자동 재시도를 기다리는 `pending`의 다음 시도 시각. 앱 응답 객체에도 포함. 작업을 집을 때(`running`), 사용자·운영자 재시도로 `pending`이 될 때, `failed`·`completed`가 될 때는 항상 `null`(앱은 `pending`이면서 값이 있을 때만 '자동 재시도 대기'로 봄) |
+| parent_job_id | uuid \| null | 이 작업을 흡수한 상위 작업(`persona`·`account`) id. 값이 있는 작업은 worker가 따로 집지 않음. 앱 응답에도 포함하며 앱은 값이 있으면 이 작업의 `status`·`last_error_code` 대신 상위 작업을 따름 |
+| lease_token | uuid \| null | 작업을 집은 worker의 소유 토큰. 집을 때마다 새로 만들고 앱에는 보내지 않음 |
+| auto_retry_count | integer | 현재 재시도 예산에서 쓴 자동 재시도 횟수(0~3). 사용자 재시도 때 0으로 초기화. 누적 `attempt_count`와 별개 |
+
+#### `manifest`의 경로 항목과 쓰기 가능 종료 시각 (제안)
+
+삭제 요청이 새 서명 발급을 막아도 **이미 발급된 서명 업로드 URL은 최대 약 2시간 유효하고 서버가 취소할 수 없습니다.** 파일을 지운 뒤 그 URL로 다시 올라오면 파일만 남을 수 있으므로, `storage` 단계는 아래 조건을 모두 채워야 닫힙니다. Storage에 서명 취소 기능이 있다고 가정하지 않습니다.
+
+| 항목 | 내용 |
+|---|---|
+| 경로 항목 | `manifest`의 각 경로는 `object_path`, `persona_id`, `write_deadline`(그 시각 전에는 이미 발급된 서명으로 이 경로에 원본이 새로 쓰일 수 있음)을 가집니다 |
+| 계산 | `request_*_deletion`이 **기록 잠금을 잡은 뒤, 기록을 `deleting`으로 표시하기 전에** 그 기록의 `upload_signature_expires_at`(아래 '발급 등록')을 읽어 정합니다. 값이 있으면 `write_deadline = upload_signature_expires_at + 여유(5분, 전송이 서명 만료 직전에 시작해 늦게 끝날 수 있음)`입니다(기록 상태와 무관). 값이 `null`(등록 기능 이전에 발급된 행)이면 기존 상한을 씁니다: 기록이 `uploading`이면 요청 시각, 그 밖이면 기록의 마지막 갱신 시각(`updated_at`)에 서명 최대 유효시간(2시간)과 위 여유를 더합니다. 이 상한은 '삭제 표시 뒤에는 새 서명이 앱에 나가지 않는다'가 지켜질 때만 맞으므로 아래 '발급 등록'이 전제입니다. 이미 지났으면 대기하지 않습니다. 5분 여유는 임시 값이며 서명 유효시간은 토큰 `exp`로 확인합니다 |
+| 새 서명 차단 | 삭제 표시 **뒤에 시작한** 재예약은 404입니다(백엔드 구현 기준). 삭제 표시 **전에 시작했지만 아직 끝나지 않은** 발급은 이것만으로 막히지 않으므로 바로 아래 '발급 등록'으로 막습니다 |
+| 합치기 | 하위 작업을 흡수할 때 같은 경로는 `write_deadline`이 더 늦은 값을 씁니다 |
+| `storage` 단계를 닫는 조건 | ① 객체를 지웁니다. ② 모든 경로의 `write_deadline`이 지납니다. ③ 그 뒤 객체가 없음을 다시 확인하고, 남아 있으면 다시 지운 뒤 확인합니다. ②가 안 끝났으면 `finish_deletion_step`은 `storage`를 빼지 않고 `pending`과 `next_attempt_at`(가장 늦은 `write_deadline`)으로 둡니다. 재시도 횟수는 올리지 않고 `last_error_code`는 `null`입니다 |
+| 보장할 수 없을 때 | 기준 시각을 정할 수 없거나(등록 값도 기존 상한의 입력도 없음) 최종 확인을 하지 못하면 `storage`를 닫지 않고 미완료로 둡니다(재검증) |
+| 확인 필요 | 개발 Storage에서 합성 자료로 확인합니다: 서명 발급 → 객체 삭제 → 옛 서명으로 `PUT`했을 때 객체가 다시 생기는지, 서명 유효시간이 약 2시간인지, 기준 시각 이후 최종 확인이 남은 객체를 지우는지 |
+
+#### 발급 등록: 진행 중인 서명 발급과 삭제 표시의 조정 (제안)
+
+백엔드의 예약은 'DB 예약·상태 조회 → Storage 서명 요청 → 응답'으로 나뉘어 있어, 삭제가 기록을 `deleting`으로 바꾼 **뒤에도** 이미 시작된 예약이 서명을 받아 앱에 돌려줄 수 있습니다(가짜 DB·Storage로 순서를 고정해 재현됨). 재예약이 404라는 규칙만으로는 이 경우를 막지 못하므로, 서명을 앱에 돌려주기 직전에 DB가 기록 상태를 확인하며 그 서명의 실제 만료 시각을 등록하게 합니다.
+
+| 항목 | 내용 |
+|---|---|
+| 저장 열 | `records.upload_signature_expires_at timestamptz \| null`(제안). 이 기록에 대해 **앱에 돌려준 서명 중 가장 늦은 `expires_at`**입니다. 기록이 만들어질 때는 `null`이고 줄어들지 않습니다 |
+| 등록 함수 | `register_record_upload(p_user_id: uuid, p_record_id: uuid, p_expires_at: timestamptz)`(제안, 함수 이름·서명은 DB 담당이 정함, `service_role`만 실행). 그 기록의 소유자가 `p_user_id`와 같고 상태가 `uploading`이면 `upload_signature_expires_at = greatest(기존 값, p_expires_at)`로 갱신하고 기록 행을 돌려줍니다. 기록이 없거나 남의 것이거나 `deleting`이거나 `uploading`이 아니면 `P0002`로 거절하고 아무것도 바꾸지 않습니다 |
+| 잠금 순서 | 등록 함수는 `request_*_deletion`과 **같은 순서**(대화 상대 행 → 기록 행)로 잠급니다. 그래서 같은 기록에 대해 '등록'과 '삭제 표시'는 어느 한쪽이 먼저 끝난 뒤에 다른 쪽이 읽으며 둘이 동시에 성공해 겹치는 일이 없습니다 |
+| 삭제가 먼저일 때 | 등록이 거절됩니다. 백엔드는 Storage에서 받은 서명을 **앱에 돌려주지 않고 버리며** 404 `NOT_FOUND`로 응답합니다(삭제 중인 기록은 목록·상세와 같이 없는 기록으로 봄). 앱에 전달되지 않은 서명은 쓰일 수 없으므로 `write_deadline`에 넣지 않습니다 |
+| 등록이 먼저일 때 | 삭제 요청이 그 값을 읽어 위 '계산'대로 `write_deadline`을 정합니다. 이후 새 등록은 거절되므로 이 값은 삭제 표시 뒤에 늘어나지 않습니다 |
+| 백엔드 호출 위치 | `create_upload`가 서명을 돌려준 직후, 응답을 만들기 전에 **돌려줄 서명마다** 등록합니다(최초 예약, 같은 `record_id`의 재예약, 서명 갱신 모두). 등록에 실패(DB 장애)하면 서명을 돌려주지 않고 503 `DB_UNAVAILABLE`로 응답해 같은 `record_id`로 다시 예약하게 합니다. 원본이 이미 있어 서명을 새로 발급하지 않는 경우(`upload: null`)는 등록할 서명이 없습니다 |
+| 이미 돌려준 서명 | 등록에 성공해 앱에 돌려준 서명은 취소할 수 없으므로 `write_deadline`까지 기다리는 규칙이 그대로 적용됩니다 |
+| 기존 행 | `upload_signature_expires_at`이 `null`인 기존 기록은 위 '계산'의 기존 상한을 씁니다. 완료를 무기한 보류하지 않는 대신 이 상한의 근거(서명은 `uploading`에서만, 최대 2시간)가 맞는지 개발 Storage 실측으로 확인합니다 |
+| 구현·검증 조건 | 아래를 시험에 넣습니다. ① 서명 발급이 끝나기 전에 삭제가 기록을 `deleting`으로 표시하면 등록이 거절되고 백엔드가 서명을 돌려주지 않는다(404). ② 등록이 먼저 끝난 뒤 삭제가 오면 `write_deadline`이 그 `expires_at`에 여유를 더한 값이다. ③ 같은 기록에서 등록 2번 중 더 늦은 시각이 남고 줄어들지 않는다. ④ 등록과 삭제 요청을 동시에 실행해도(두 트랜잭션) 서명이 반환됐는데 `write_deadline`에 반영되지 않은 경우가 없다. ⑤ 등록에 DB 장애가 나면 서명을 돌려주지 않는다(503). ⑥ 삭제된 기록의 재예약은 서명을 발급하지 않는다 |
+
+#### SQL 함수 (제안)
+
+| SQL 함수 | 인자 | 반환·동작 |
+|---|---|---|
+| `request_persona_deletion` | `p_user_id: uuid`, `p_persona_id: uuid` | 삭제 작업 행. 같은 대상의 열린 작업(`failed` 포함)이 있으면 그 작업을 그대로 돌려줍니다(대화 상대 행이 이미 지워졌어도 검증된 소유자와 대상이 일치하면 같음. 행도 열린 작업도 없거나 남의 대상이면 `P0002`). 대화 상대와 **그 모든 기록을 `deleting`으로 표시**해 읽기를 즉시 막고(부모 상태를 따르는 기존 RLS), 자료 개정 번호(`data_revision`)를 올립니다. `manifest`에 이 대화 상대 기록의 원본 경로를 담고 흡수한 하위 작업의 경로를 합친 뒤, 합친 `manifest`에 경로가 하나라도 있을 때만 `storage` 단계를 둡니다(기록 행이 없어도 흡수한 경로가 있으면 둠). 없거나 남의 대화 상대는 `P0002`. 그 대화 상대의 기록에 열린(`pending`·`running`·`failed`) `record` 작업이 있으면 이 작업이 **흡수**합니다(아래 '상위 작업과 기록 삭제 보호') |
+| `request_account_deletion` | `p_user_id: uuid` | 삭제 작업 행(`target_type = account`, `target_id = p_user_id`). 모든 대화 상대와 그 기록을 `deleting`으로 표시하고 `manifest`에 전체 원본 경로를 담고 흡수한 하위 작업의 경로를 합칩니다. 합친 `manifest`에 경로가 하나도 없을 때만 `storage` 단계 없이 `database`·`auth`만 둡니다(기록 행이 없어도 흡수한 경로가 있으면 `storage`를 둠). 열린 작업이 있으면 그대로 돌려줍니다. 이 사용자의 열린 `record`·`persona` 작업은 이 작업이 **흡수**합니다(아래 '상위 작업과 기록 삭제 보호') |
+| `register_record_upload` | `p_user_id: uuid`, `p_record_id: uuid`, `p_expires_at: timestamptz` | 서명을 앱에 돌려주기 직전에 그 서명의 실제 만료 시각을 기록에 등록합니다. 소유자가 같고 `uploading`이면 `upload_signature_expires_at`을 `greatest(기존, p_expires_at)`로 갱신하고 기록 행을 돌려주며, 없거나 남의 것이거나 `deleting`·`uploading`이 아니면 `P0002`로 거절합니다. 삭제 요청과 같은 순서(대화 상대 → 기록)로 잠급니다(아래 '발급 등록') |
+| `claim_deletion_job` | `p_job_id: uuid \| null` | (worker 전용) 처리할 작업을 하나 집어 `running`으로 바꾸고 `attempt_count`를 올리며 새 `lease_token`을 만들어 돌려줍니다. 대상은 `next_attempt_at`이 없거나 지난 `pending`, `updated_at`이 5분(임시 값) 넘게 갱신되지 않은 `running`, 그리고 고아 작업(`user_id`가 `null`이고 `completed`가 아닌 작업, 아래 '로그인 계정이 먼저 사라진 작업')의 `failed`입니다. 고아 작업은 사용자가 retry할 수 없으므로 `failed`여도 집으며 집을 때 `auto_retry_count`를 0으로 되돌립니다. 이미 다른 worker가 집은 작업과 `parent_job_id`가 있는(흡수된) 작업은 건너뜁니다(행 잠금). 집을 때 `next_attempt_at`을 `null`로 비웁니다 |
+| `heartbeat_deletion_job` | `p_job_id: uuid`, `p_lease_token: uuid` | (worker 전용) 처리 중임을 알려 `updated_at`을 갱신합니다. 소유 토큰이 다르면 `55000`으로 거부하고 아무것도 바꾸지 않습니다 |
+| `finish_deletion_step` | `p_job_id: uuid`, `p_lease_token: uuid`, `p_step: text`, `p_ok: boolean`, `p_error_code: text \| null` | (worker 전용) **소유 토큰이 다르면 `55000`으로 거부**하고 아무것도 바꾸지 않습니다(이어받기 전 시도의 늦은 완료·실패 방지). 성공이면 그 단계를 `remaining_steps`에서 빼고(단 `storage`는 위 '`manifest`의 경로 항목과 쓰기 가능 종료 시각'의 조건을 모두 채웠을 때만, 아니면 단계를 남긴 채 `pending`과 `next_attempt_at`(가장 늦은 `write_deadline`)로 두고 재시도 횟수는 올리지 않음) 순서(`storage` → `external_index` → `adapter` → `database` → `auth`)에 맞지 않는 단계는 `22023`으로 거부합니다. 마지막 단계가 끝나면 `completed`, `finished_at` 설정, `manifest` 비우기. `database` 단계가 성공하면 이 작업이 흡수한 하위 작업도 같은 트랜잭션에서 `completed`(`remaining_steps` 비움, `finished_at`)로 닫고 그 `manifest`를 비웁니다(`storage`·`database`가 끝나기 전에는 하위 작업의 `manifest`를 비우지 않으며, 다시 묶은 하위 작업도 포함). 실패면 안전한 코드(`storage_unavailable` 등)를 `last_error_code`에 저장하고, `auto_retry_count`가 3 미만이면 `auto_retry_count`를 올리고 `pending`과 `next_attempt_at`(1분·5분·30분 뒤)으로, 아니면 `failed`(`next_attempt_at`은 `null`)로 둡니다. 단 `user_id`가 `null`인 고아 작업이면(Auth 사용자는 이미 지워짐) 사용자가 인증도 retry도 할 수 없으므로 어느 단계의 실패든 `failed`로 두지 않고 `auto_retry_count`도 올리지 않은 채 `pending`과 `next_attempt_at`(최대 30분 뒤)으로 둡니다. Auth 삭제 여부는 호출자가 알려 주는 값이 아니라 DB가 `user_id`로 스스로 판단합니다 |
+| `retry_deletion_job` | `p_user_id: uuid \| null`, `p_job_id: uuid` | `failed`를 `pending`(`next_attempt_at`은 **`null`**이라 바로 집을 수 있고 앱에는 자동 재시도 대기로 보이지 않음, `auto_retry_count`는 0, `remaining_steps` 유지)으로 바꿉니다. `pending`·`running`·`completed`이거나 흡수된 작업(`parent_job_id`가 있음)이면 아무것도 바꾸지 않고 현재 작업 행을 돌려줍니다(오류 아님. 흡수된 작업은 상위 작업이 처리하므로 단독으로 다시 시작하지 않음). 없거나 남의 작업은 `P0002`. `p_user_id`가 `null`이면 운영자 호출로, 소유자 검사 없이 작업 id만으로 같은 재시작을 합니다(서비스 롤 전용. Auth 삭제로 `user_id`가 비어도 가능. 고아 작업은 worker가 자동으로 다시 집으므로 이 호출은 보조 수단) |
+
+#### 상위 작업과 기록 삭제 보호(`guard_record_delete`)의 연결
+
+기존 `guard_record_delete`는 기록 행이 `deleting`이고 그 기록 id를 대상으로 하는 열린 `record` 작업이 `storage` 단계를 끝냈을 때만 기록 행 삭제를 허용합니다. 대화 상대·계정 삭제는 기록마다 작업을 만들지 않고(작업 목록에 하위 작업이 쌓이지 않도록) 상위 작업 하나로 처리하며, 아래처럼 기존 제약에 연결합니다(제안, DB 담당 확인).
+
+| 항목 | 내용 |
+|---|---|
+| 요청 시 표시 | `request_persona_deletion`·`request_account_deletion`이 대상의 모든 기록을 `deleting`으로 표시합니다. 기록이 `deleting`이어야 guard를 통과할 수 있고, 읽기는 부모 상태를 따르는 기존 RLS로 즉시 막힙니다 |
+| guard 확장 | 행 삭제 허용 조건에 '그 기록의 대화 상대를 대상으로 하는 열린 `persona` 작업, 또는 그 기록의 소유자를 대상으로 하는 열린 `account` 작업이 `storage` 단계를 끝냄(`remaining_steps`에 `storage`가 없음)'을 추가합니다. 기존 `record` 작업 조건은 그대로입니다 |
+| 열린 하위 작업의 흡수 | 상위 작업을 요청하면 그 범위의 열린(`pending`·`running`·`failed`) `record` 작업(계정이면 `persona` 작업도)을 상위 작업이 흡수합니다. 흡수된 작업은 `parent_job_id`가 상위 작업을 가리키고 소유 토큰(`lease_token`)이 비워져 이전 시도의 늦은 완료·실패는 `55000`으로 거부되며, worker가 따로 집지 않습니다. 이미 `persona` 작업에 흡수된 `record` 작업은 계정 요청 때 `parent_job_id`를 계정 작업으로 다시 지정하고(`persona` 작업도 계정 작업이 흡수) 상위는 항상 계정 작업 하나로 평탄하게 둡니다. 흡수된 작업의 `manifest` 경로는 상위 작업의 `manifest`에 합칩니다. 그래서 하위 작업이 기록 행을 이미 지운 뒤 `database` 완료 전에 멈췄거나 `failed`여도 그 원본 경로를 상위 `storage` 단계가 지웁니다. 기록 행이 없는 하위 작업의 대화 상대 소속은 그 작업 `manifest`의 `persona_id`로 판정하며 같은 사용자의 범위 안에서만 흡수합니다. 하위 작업의 `manifest`는 상위 `storage`·`database`가 끝나기 전에는 비우지 않습니다. 상위 작업의 `database` 단계가 성공하면 `parent_job_id`가 그 상위 작업인 모든 작업(다시 묶은 것 포함)을 같은 트랜잭션에서 `completed`로 닫고 `manifest`를 비웁니다. 그래서 상위 작업이 `completed`가 된 뒤에는 하위 작업의 `manifest`가 남지 않습니다 |
+| 기록이 없는 대화 상대·계정 | 기록 행이 없어도 흡수한 하위 작업이 남긴 원본 경로가 합친 `manifest`에 있으면 `storage` 단계를 둡니다. 경로가 하나도 없을 때만 `storage` 없이 `database`부터 진행합니다. guard는 기록 행을 지울 때만 작동하므로 기록이 없으면 걸리지 않습니다. 이 상태에서도 Auth 사용자가 먼저 사라질 수 있으며, 그 경우 서버는 합친 `manifest`의 경로부터 이어서 처리합니다(아래 '로그인 계정이 먼저 사라진 작업') |
+| `database` 단계의 삭제 순서 | 하위부터 지웁니다: 검색 조각·텍스트 버전 → 프로필 → 기록 → (대화 상대·계정 삭제일 때) 대화방과 턴 → 대화 상대 행. 프로필은 출처 연결(`profile_sources`)이 지워지기 **전에** 식별하며, `profile_sources`뿐 아니라 #134 스냅샷에 고정된 기록 ID도 함께 써서 새 분석·색인 파생물까지 찾습니다. 기록 삭제 작업은 삭제 대상 기록의 텍스트 버전을 출처로 가진 프로필 버전만 `style_profiles` 행(`content` 포함)까지 지우고, 이 기록과 무관하거나 요청 뒤 새로 만들어져 이 기록을 쓰지 않은 버전은 남깁니다. 대화 상대·계정 삭제는 범위 전체의 프로필을 지웁니다. 이 정리까지 끝나야 `database` 단계가 끝납니다(`stale` 표시만으로는 끝나지 않음). #134가 추가하는 스냅샷·분석 노드·색인·턴 결속도 같은 단계에서 지워야 합니다(#134 병합 뒤 확정) |
+
+#### Auth 삭제와 작업 정리 (제안)
+
+계정 삭제의 `auth` 단계(Supabase Auth 사용자 삭제)는 SQL이 아니라 백엔드 worker가 서버 키로 Auth Admin API를 호출해 처리합니다. 호출이 성공하면(이미 없으면 성공으로 봄) worker가 `finish_deletion_step`으로 `auth`를 끝내 `completed`로 바꾸고 `manifest`를 비웁니다. Auth 삭제 후 이 호출 전에 서버가 멈추면 `remaining_steps = ['auth']`가 남아 소유 토큰이 만료된 뒤 다음 시도가 이어받으며, 작업의 `user_id`가 `on delete set null`로 비어도 worker는 작업 id로 처리하므로 영향이 없습니다. Auth 사용자가 지워져 `user_id`가 비면 그 작업은 사용자가 인증도 retry도 할 수 없는 고아 작업이 되며, 감지와 복구는 아래 '로그인 계정이 먼저 사라진 작업'을 따릅니다.
+
+앱에 알리는 신호를 판정할 때 백엔드는 서버 키로 `deletion_jobs`에서 `target_type = 'account'`, `target_id = 토큰의 sub`인 작업을 찾습니다(`target_id`는 `user_id`가 비어도 남음). 토큰 확인이 `user_not_found`를 돌려주면 그 작업이 `completed`일 때만 `ACCOUNT_DELETED`, `completed`가 아니면 `ACCOUNT_DELETION_INCOMPLETE`, 작업이 없으면 일반 401입니다. 완료된 계정 작업 행은 이 판정에 쓰이므로 보관 기간 안에는 지우지 않습니다(보관 기간은 미정).
+
+#### 로그인 계정이 먼저 사라진 작업(고아 작업) (제안)
+
+`deletion_jobs.user_id`는 `auth.users`에 `on delete set null`로 연결되어 있어 Auth 사용자가 지워지면 자동으로 `null`이 됩니다. 이를 이용해 DB가 Auth를 따로 호출하지 않고 '`user_id`가 `null`이고 `completed`가 아닌 작업'을 **고아 작업**으로 판정합니다. 정상 흐름의 `auth` 단계 직후와, 어느 단계에서든 진행 중에 관리자가 Auth만 지운 조기 소실을 같은 규칙으로 다룹니다(대상 종류와 무관).
+
+| 항목 | 내용 |
+|---|---|
+| 감지 주체·조건 | 삭제 worker의 주기적인 `claim_deletion_job` 호출이 고아 작업을 대상에 포함합니다(이미 `failed`로 멈춘 작업 포함). 별도의 감시자나 앱 요청은 필요 없습니다 |
+| 재개 | 집은 뒤 기록 행 유무와 관계없이 남은 `remaining_steps`를 정해진 순서(`storage` → `external_index` → `adapter` → `database` → `auth`)대로 재개합니다. 흡수한 경로가 있어 `storage`가 남아 있으면 `storage`부터 처리하고 `external_index`·`adapter`가 남아 있으면 건너뛰지 않습니다. 남은 단계는 이미 없는 행·객체를 성공으로 보는 멱등 처리입니다. `auto_retry_count`는 고아 `failed`를 회수해 집을 때 0으로 되돌리며, 이미 `pending`·`running`이던 고아 작업의 선점에서는 값을 그대로 둡니다 |
+| 실패 처리 | `finish_deletion_step`이 `user_id`가 `null`인 작업의 실패를 `failed`로 두지 않고 `pending`과 `next_attempt_at`(최대 30분 뒤)으로 둡니다. 사용자가 retry할 수 없기 때문입니다 |
+| 대상 식별 | `user_id`가 비어 있으므로 작업 id와 `target_id`(계정 작업은 삭제된 사용자의 id), `manifest` 범위로 처리합니다. Auth 사용자 삭제의 cascade가 이미 지운 행은 멱등으로 성공합니다 |
+| 완료 판정 | 앞당기지 않습니다. `ACCOUNT_DELETION_INCOMPLETE`의 조건(`user_not_found`, 토큰 `sub`와 일치하는 계정 작업, 유효한 토큰)은 위 '앱에 알리는 신호' 문단을 그대로 따르며, `completed`가 된 뒤에야 `ACCOUNT_DELETED`입니다 |
+| 조기 소실의 범위 | 개발 DB의 FK는 Auth 사용자 → 대화 상대가 CASCADE이고 기록 → 대화 상대가 RESTRICT입니다. 같은 FK를 쓴 로컬 PostgreSQL 시험에서 **기록 행이 남아 있으면 Storage 단계가 끝났어도 Auth 삭제가 `23503`으로 막혔습니다**(`guard_record_delete`가 아니라 FK RESTRICT가 막는 것이며 `storage` 완료 여부와 무관). 반대로 기록 행 없이 `manifest`에 경로만 남은 경우에는 Auth 삭제가 성공하고 작업의 `user_id`만 `null`이 되며 경로와 첫 단계 `storage`가 그대로 남았습니다. 따라서 조기 소실은 기록 행이 없는 경우(기록이 없는 사용자, `database` 단계에서 행을 정리한 뒤, 행 없이 경로만 남은 상태)에서 일어난다고 보고 서버는 남은 단계를 순서대로 재개합니다(`storage`가 남았으면 `storage`부터, `write_deadline` 대기도 이어서). `database` 단계에서 기록 행을 먼저 정리하는 순서는 유지합니다. 작업 행이 아예 없으면 이 경로에서 조회할 작업·`manifest`가 없어 복구 대상이 아닙니다(남은 자료가 없다는 뜻은 아님) |
+| 운영자 호출 | `retry_deletion_job(null, 작업 id)`는 자동 재개가 막힌 흡수되지 않은 `failed` 고아 작업을 곧바로 다시 `pending`으로 돌리는 보조 수단입니다. 미래로 예약된 `pending`과 `running`은 바꾸지 않고 현재 작업을 돌려줍니다 |
+
+삭제 worker는 백엔드 프로세스의 백그라운드 작업으로 둡니다(제안, 실행 위치와 외부 파생물 정리 책임은 합의 필요). 서버가 시작될 때와 주기적으로 `claim_deletion_job`으로 작업을 집고, 처리 중에는 `heartbeat_deletion_job`으로 진행을 알리며, 단계가 끝날 때마다 `finish_deletion_step`으로 `remaining_steps`를 줄입니다. 서버가 중간에 멈춰도 `remaining_steps`부터 이어가며 이미 끝난 단계를 다시 처리하지 않습니다.
 
 SQL 함수(`create_chat_turn`, `start_chat_stage`, `finish_chat_stage`, `record_turn_total_ms`, `expire_chat_stages`, `confirm_record_text`, `publish_style_profile`, `search_record_chunks`, `request_record_deletion`)는 위 표의 같은 이름의 Python 함수가 호출하고, 나머지 함수는 테이블을 직접 읽고 씁니다.
 
