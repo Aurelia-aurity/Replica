@@ -149,6 +149,24 @@ async def _issue_upload(storage: StorageClient, row: dict) -> SignedUpload | Non
         raise _storage_down() from None
 
 
+async def _register_signature(user_db: db.UserDatabase, row: dict, upload: SignedUpload | None) -> SignedUpload | None:
+    """받은 서명의 실제 만료 시각을 DB에 등록한 뒤에만 앱에 돌려준다(삭제 요청과 겹치는 발급을 막는 규칙).
+
+    기록이 이미 삭제 중이면(등록 거절) 서명을 버리고 404, DB를 쓸 수 없으면 서명을 돌려주지 않고 503이다.
+    서명 주소·토큰은 오류 응답과 로그에 넣지 않는다.
+    """
+    if upload is None:
+        return None
+    try:
+        await user_db.register_record_upload(row["id"], expires_at=upload.expires_at)
+    except (db.NotFoundError, db.DatabaseUnavailableError):
+        raise
+    except db.DatabaseError as exc:
+        logger.error("업로드 서명 등록 실패 type=%s code=%s", type(exc).__name__, exc.code)
+        raise AppError(500, "INTERNAL_ERROR", "서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.", retryable=False) from None
+    return upload
+
+
 async def _original_exists(storage: StorageClient, row: dict) -> bool:
     try:
         return await storage.object_size(row["object_path"]) is not None
@@ -193,7 +211,7 @@ async def reserve(user_db: db.UserDatabase, storage: StorageClient, req: RecordC
         created = False
         if await _original_exists(storage, row):
             return row, None, False
-    return row, await _issue_upload(storage, row), created
+    return row, await _register_signature(user_db, row, await _issue_upload(storage, row)), created
 
 
 async def _remember_speaker_state(user_db: db.UserDatabase, record: dict, code: str) -> None:

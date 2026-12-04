@@ -158,7 +158,8 @@ class EnvFileTests(unittest.TestCase):
             # Split escaped union-type pipes correctly; do not filter by return
             # type, which previously omitted get_recent_history's list[dict].
             cells = re.split(r"(?<!\\)\|", line)
-            if match is None or len(cells) != 6 or not re.search(r"`[a-z][a-z_]*\s*:", cells[2]):
+            if (match is None or len(cells) != 6
+                    or not (cells[2].strip() == "없음" or re.search(r"`[a-z][a-z_]*\s*:", cells[2]))):
                 continue
             name = match[1]
             self.assertNotIn(name, seen, "Duplicate contract function: " + name)

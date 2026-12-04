@@ -19,6 +19,9 @@ STAGE_FIELDS = {
 }
 
 
+ACCOUNT_ID = "00000000-0000-4000-8000-0000000000a1"  # 계정 삭제 작업의 target_id(사용자 id와 같은 UUID)
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -43,6 +46,9 @@ class FakeUserDB:
         self.expire_calls: list[tuple] = []  # (started_before, tts_started_before) 기록
         self.records: dict[str, dict] = {}
         self.upload_updates: list[dict] = []  # update_record_upload 호출 기록
+        self.deletion_jobs: dict[str, dict] = {}
+        self.registered_uploads: list[tuple[str, datetime]] = []  # register_record_upload 호출 기록
+        self.register_error: Exception | None = None  # 설정하면 register_record_upload가 이 오류를 낸다
 
     # --- 대화 상대·대화방 ---
     async def create_persona(self, name, *, persona_id=None):
@@ -270,6 +276,81 @@ class FakeUserDB:
                 if r["status"] != "deleting" and (persona_id is None or r["persona_id"] == str(persona_id))]
         rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
         return [dict(r) for r in rows[offset:offset + limit]]
+
+    # --- 삭제(계약: backend-db '삭제 추가안', app-backend '삭제 작업의 상태와 처리 규칙') ---
+
+    def _open_job(self, target_type, target_id=None):
+        for job in self.deletion_jobs.values():
+            if job["target_type"] == target_type and job["status"] != "completed" and (
+                    target_id is None or job["target_id"] == target_id):
+                return job
+        return None
+
+    def _new_job(self, target_type, target_id, steps) -> dict:
+        now = _iso(_now())
+        job = {"id": new_id(), "user_id": "u-secret", "target_type": target_type, "target_id": target_id,
+               "status": "pending", "remaining_steps": list(steps), "attempt_count": 0, "last_error_code": None,
+               "next_attempt_at": None, "parent_job_id": None, "lease_token": None, "manifest": {"secret": 1},
+               "created_at": now, "updated_at": now, "finished_at": None, "_seq": len(self.deletion_jobs)}
+        self.deletion_jobs[job["id"]] = job
+        return job
+
+    async def register_record_upload(self, record_id, *, expires_at):
+        if self.register_error is not None:
+            raise self.register_error
+        row = self.records.get(str(record_id))
+        if row is None or row["status"] != "uploading":
+            raise db.NotFoundError(code="P0002")  # 삭제 중·없음·이미 올라감은 모두 P0002
+        self.registered_uploads.append((str(record_id), expires_at))
+        return dict(row)
+
+    async def request_record_deletion(self, record_id):
+        rid = str(record_id)
+        job = self._open_job("record", rid)
+        if job is not None:
+            return dict(job)
+        if self._open_job("account") is not None or rid not in self.records or self.records[rid]["status"] == "deleting":
+            raise db.NotFoundError(code="P0002")
+        self.records[rid]["status"] = "deleting"
+        return dict(self._new_job("record", rid, ["storage", "database"]))
+
+    async def request_persona_deletion(self, persona_id):
+        pid = str(persona_id)
+        job = self._open_job("persona", pid)
+        if job is not None:
+            return dict(job)
+        if self._open_job("account") is not None or pid not in self.personas:
+            raise db.NotFoundError(code="P0002")
+        for row in self.records.values():
+            if row["persona_id"] == pid:
+                row["status"] = "deleting"
+        return dict(self._new_job("persona", pid, ["storage", "database"]))
+
+    async def request_account_deletion(self):
+        job = self._open_job("account")
+        if job is not None:
+            return dict(job)
+        for row in self.records.values():
+            row["status"] = "deleting"
+        return dict(self._new_job("account", ACCOUNT_ID, ["storage", "database", "auth"]))
+
+    async def get_deletion_job(self, job_id):
+        job = self.deletion_jobs.get(str(job_id))
+        if job is None:
+            raise db.NotFoundError(code="P0002")
+        return dict(job)
+
+    async def list_deletion_jobs(self, *, limit=50, offset=0):
+        rows = sorted(self.deletion_jobs.values(), key=lambda j: j["_seq"], reverse=True)  # 만든 순서 = 시각 내림차순
+        return [dict(j) for j in rows[offset:offset + limit]]
+
+    async def retry_deletion_job(self, job_id):
+        job = self.deletion_jobs.get(str(job_id))
+        if job is None:
+            raise db.NotFoundError(code="P0002")
+        if job["status"] == "failed" and job["parent_job_id"] is None:
+            job.update(status="pending", next_attempt_at=None, lease_token=None)
+        return dict(job)
 
     def _touch(self, row: dict) -> None:
         """수정 시각 트리거를 흉내 낸다. 값은 항상 이전보다 커진다."""

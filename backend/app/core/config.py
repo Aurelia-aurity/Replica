@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # APP_ENV=dev에서는 로그인(Bearer)이 필요하다. 외부 음성 공급자 비용·키가 걸린 경로라서 기본을 닫아 둔다(#67 N1).
     dev_speech_routes: bool = False
 
+    # 삭제 worker를 이 프로세스의 백그라운드 작업으로 돌린다(contracts '삭제 작업의 상태와 처리 규칙'의 worker 배치 제안).
+    # 기본은 꺼짐: 켜면 서비스 키로 Storage·DB·Auth를 지우므로 개발 DB에서 확인한 뒤 환경별로 켠다. 프로세스가 둘 이상이어도
+    # DB의 소유 토큰이 한 작업을 한 worker에만 준다.
+    deletion_worker_enabled: bool = False
+    deletion_worker_poll_seconds: float = Field(default=5.0, gt=0)
+
     # 음성 업로드 최대 크기(MB). Cloudflare 무료 플랜 요청 한도(약 100MB)보다 작게 둔다.
     max_upload_mb: int = 25
 

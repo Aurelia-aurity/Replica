@@ -6,6 +6,7 @@ from app.clients.llm import LLMClient, get_llm_client
 from app.clients.stt import STTClient, get_stt_client
 from app.clients.tts import TTSClient, get_tts_client
 from app.core.auth import get_user_db
+from app.services.deletion import ensure_account_not_deleting
 from app.core.uploads import read_audio
 from app.db import UserDatabase
 from app.schemas.chat import ChatTextRequest, ChatTextResponse, ChatVoiceResponse, TurnTtsResponse
@@ -25,6 +26,7 @@ async def chat_text(
 
     같은 `turn_id`로 다시 보내면 끝난 답변은 저장된 결과를 돌려주고 AI를 다시 부르지 않는다.
     """
+    await ensure_account_not_deleting(user_db)
     return await chat_text_service.handle_text_turn(user_db, llm, req)
 
 
@@ -42,6 +44,7 @@ async def chat_voice(
 
     STT·LLM이 실패하면 오류(`stage`로 실패 단계 표시)로, TTS만 실패하면 `tts_status: failed`와 함께 200으로 응답한다.
     """
+    await ensure_account_not_deleting(user_db)
     audio = await read_audio(file)
     return await chat_voice_service.handle_voice_turn(
         user_db, stt, llm, tts,
@@ -57,4 +60,5 @@ async def turn_tts(
     tts: TTSClient = Depends(get_tts_client),
 ) -> TurnTtsResponse:
     """답변이 끝난 턴을 음성으로 합성한다. 합성 중인 턴, 답변이 없는 턴은 409. 이미 완료된 턴은 DB를 바꾸지 않고 다시 합성한다."""
+    await ensure_account_not_deleting(user_db)
     return await chat_voice_service.handle_turn_tts(user_db, tts, turn_id)

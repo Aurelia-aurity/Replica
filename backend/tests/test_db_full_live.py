@@ -169,6 +169,10 @@ class FullLiveTests(unittest.IsolatedAsyncioTestCase):
         record = await a.reserve_record(pid, kind="text", original_name="synthetic.txt", mime_type="text/plain",
             size_bytes=10, consent_at=datetime.now(timezone.utc), consent_version="integration-test-only")
         rid = record["id"]
+        if self._deletion_completion_enabled():
+            expiry = datetime.now(timezone.utc) + timedelta(hours=2)
+            registered = await a.register_record_upload(rid, expires_at=expiry)
+            self.assertEqual(datetime.fromisoformat(registered["upload_signature_expires_at"]), expiry)
         self.assertEqual((await a.get_record(rid))["id"], rid)
         self.assertEqual(len(await a.list_records(persona_id=pid)), 1)
         # 업로드 확인 단계(#124의 update_record_upload): 오류 저장 → 오래된 시각 거부 → 최신 시각으로 uploaded 전환.
@@ -209,6 +213,8 @@ class FullLiveTests(unittest.IsolatedAsyncioTestCase):
             await b.request_record_deletion(rid)
         job = await a.request_record_deletion(rid)
         self.assertEqual((await a.request_record_deletion(rid))["id"], job["id"])
+        if self._deletion_completion_enabled():
+            self.assertEqual((await a.retry_deletion_job(job["id"]))["id"], job["id"])
         self.assertEqual((await a.get_deletion_job(job["id"]))["target_id"], rid)
         self.assertEqual(len(await a.list_deletion_jobs()), 1)
         self.assertIsNone(await a.get_current_style_profile(pid))
@@ -219,3 +225,21 @@ class FullLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await a.list_sessions(), [])
         with self.assertRaises(AuthenticationError):
             await self.database.for_user("synthetic-invalid-token")
+
+    @staticmethod
+    def _deletion_completion_enabled():
+        return os.environ.get("REPLICA_DB_DELETION_TEST") == "1"
+
+    async def test_deletion_request_scopes(self):
+        if not self._deletion_completion_enabled():
+            self.skipTest("deletion completion migration not selected")
+        a, b = self.users
+        persona_id = (await a.create_persona("합성 삭제 요청 시험 대상"))["id"]
+        with self.assertRaises(NotFoundError):
+            await b.request_persona_deletion(persona_id)
+        persona_job = await a.request_persona_deletion(persona_id)
+        account_job = await a.request_account_deletion()
+        self.assertEqual((await a.request_account_deletion())["id"], account_job["id"])
+        self.assertEqual((await a.get_deletion_job(persona_job["id"]))["parent_job_id"], account_job["id"])
+        with self.assertRaises(NotFoundError):
+            await b.get_deletion_job(account_job["id"])
