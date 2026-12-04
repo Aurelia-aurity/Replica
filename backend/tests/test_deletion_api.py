@@ -135,6 +135,30 @@ def test_while_the_account_is_deleting_job_reads_retry_and_the_same_delete_still
     assert code(client.post("/personas", json={"name": "아빠"})) == "ACCOUNT_DELETING"
 
 
+def test_a_newer_absorbed_record_job_does_not_hide_open_account_deletion(client, fake_db, persona):
+    record_id = reserve(client, persona).json()["id"]
+    record_job = client.delete(f"/records/{record_id}").json()
+    account_job = client.delete("/account").json()
+    # Transaction start time can put the absorbed record ahead of the account that absorbed it.
+    fake_db.deletion_jobs[record_job["id"]].update(parent_job_id=account_job["id"], _seq=2)
+    assert client.get("/deletion-jobs?limit=1").json()["items"][0]["id"] == record_job["id"]
+
+    for response in (client.post("/personas", json={"name": "아빠"}), client.delete(f"/personas/{persona}")):
+        assert response.status_code == 409
+        assert code(response) == "ACCOUNT_DELETING"
+
+
+def test_account_deletion_can_start_between_preflight_and_write(client, fake_db, monkeypatch):
+    async def reject_insert(*args, **kwargs):
+        await fake_db.request_account_deletion()
+        raise db.NotFoundError(code="P0002")
+
+    monkeypatch.setattr(fake_db, "create_persona", reject_insert)
+    response = client.post("/personas", json={"name": "아빠"})
+    assert response.status_code == 409
+    assert code(response) == "ACCOUNT_DELETING"
+
+
 def test_another_target_deletion_during_account_deletion_is_409_account_deleting(client, persona):
     record_id = reserve(client, persona).json()["id"]
     client.delete("/account")

@@ -4,6 +4,8 @@ DB 함수가 같은 대상의 열린 작업을 먼저 돌려주고(멱등), 소�
 이 모듈은 그 결과를 앱 응답으로 옮길 뿐 삭제 단계를 직접 실행하지 않는다.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Literal
 from uuid import UUID
 
@@ -19,21 +21,18 @@ def _account_deleting(*, writes_blocked: bool = False) -> AppError:
     return AppError(409, "ACCOUNT_DELETING", message, retryable=False)
 
 
-async def ensure_account_not_deleting(user_db: db.UserDatabase) -> None:
-    """쓰기 API의 첫 단계. 계정 삭제 작업이 `completed`가 되기 전(`failed` 포함)이면 409 `ACCOUNT_DELETING`이다.
-
-    DB는 계정 삭제 작업이 열린 동안 새 삭제 작업을 만들지 않고 새 대화 상대·기록 삽입도 막으므로(#145) 그 작업이 항상
-    가장 최근 작업이다. 그래서 가장 최근 작업 하나만 보면 되고, 새 DB 함수 없이 기존 `list_deletion_jobs`를 쓴다.
-    입력 검증(422) 뒤에 부르며, 검증에 실패하는 요청은 DB를 부르지 않는다.
-    """
-    latest = await user_db.list_deletion_jobs(limit=1)
-    if latest and latest[0].get("target_type") == "account" and latest[0].get("status") != "completed":
+@asynccontextmanager
+async def account_write(user_db: db.UserDatabase) -> AsyncIterator[None]:
+    """입력 검증 뒤 열린 계정 삭제를 확인하고, 쓰기와 삭제가 겹치면 DB 결과를 확인한다."""
+    if await user_db.has_open_account_deletion():
         raise _account_deleting(writes_blocked=True)
-
-
-async def _account_is_deleting(user_db: db.UserDatabase) -> bool:
-    latest = await user_db.list_deletion_jobs(limit=1)
-    return bool(latest) and latest[0].get("target_type") == "account" and latest[0].get("status") != "completed"
+    try:
+        yield
+    except db.NotFoundError:
+        # DB가 행을 숨기거나 삽입을 거부한 사이 계정 삭제가 시작됐을 수 있다.
+        if await user_db.has_open_account_deletion():
+            raise _account_deleting(writes_blocked=True) from None
+        raise
 
 
 async def request(user_db: db.UserDatabase, target: Target, target_id: UUID | None) -> dict:
@@ -47,7 +46,7 @@ async def request(user_db: db.UserDatabase, target: Target, target_id: UUID | No
     except db.NotFoundError:
         # DB는 '없음·남의 것·이미 끝남'과 '계정 삭제가 먼저 진행 중이라 다른 대상은 거절'을 같은 P0002로 알린다.
         # 계약은 뒤의 경우를 409 ACCOUNT_DELETING으로 정하므로 계정 삭제 작업이 열려 있는지 따로 확인해 구분한다.
-        if target != "account" and await _account_is_deleting(user_db):
+        if target != "account" and await user_db.has_open_account_deletion():
             raise _account_deleting() from None
         raise
 
