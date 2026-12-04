@@ -7,10 +7,10 @@ from fastapi import APIRouter, Depends, Query, Response
 from app import db
 from app.clients.storage import StorageClient
 from app.core.auth import get_user_db
-from app.services.deletion import ensure_account_not_deleting
 from app.core.storage import get_storage
 from app.schemas.record import RecordCreate, RecordList, RecordOut, RecordReserved, UploadedBody
 from app.services import records as service
+from app.services.deletion import account_write
 
 router = APIRouter(prefix="/records", tags=["records"])
 
@@ -32,8 +32,8 @@ async def reserve_record(
     user_db: db.UserDatabase = Depends(get_user_db),
     storage: StorageClient = Depends(get_storage),
 ):
-    await ensure_account_not_deleting(user_db)
-    row, upload, created = await service.reserve(user_db, storage, req)
+    async with account_write(user_db):
+        row, upload, created = await service.reserve(user_db, storage, req)
     if not created:
         response.status_code = 200  # 같은 record_id·같은 본문의 재예약: 기록은 그대로 두고 새 업로드 정보만 준다.
     return {
@@ -51,8 +51,8 @@ async def record_uploaded(
     user_db: db.UserDatabase = Depends(get_user_db),
     storage: StorageClient = Depends(get_storage),
 ):
-    await ensure_account_not_deleting(user_db)
-    return _public(await service.mark_uploaded(user_db, storage, record_id, body))
+    async with account_write(user_db):
+        return _public(await service.mark_uploaded(user_db, storage, record_id, body))
 
 
 @router.get("", response_model=RecordList, summary="기록 목록")

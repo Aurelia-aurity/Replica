@@ -238,7 +238,10 @@ class FullLiveTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(NotFoundError):
             await b.request_persona_deletion(persona_id)
         persona_job = await a.request_persona_deletion(persona_id)
+        self.assertFalse(await a.has_open_account_deletion())
         account_job = await a.request_account_deletion()
+        self.assertTrue(await a.has_open_account_deletion())
+        self.assertFalse(await b.has_open_account_deletion())
         self.assertEqual((await a.request_account_deletion())["id"], account_job["id"])
         self.assertEqual((await a.get_deletion_job(persona_job["id"]))["parent_job_id"], account_job["id"])
         with self.assertRaises(NotFoundError):

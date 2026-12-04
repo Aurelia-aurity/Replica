@@ -340,6 +340,9 @@ class FakeUserDB:
             raise db.NotFoundError(code="P0002")
         return dict(job)
 
+    async def has_open_account_deletion(self):
+        return self._open_job("account") is not None
+
     async def list_deletion_jobs(self, *, limit=50, offset=0):
         rows = sorted(self.deletion_jobs.values(), key=lambda j: j["_seq"], reverse=True)  # 만든 순서 = 시각 내림차순
         return [dict(j) for j in rows[offset:offset + limit]]

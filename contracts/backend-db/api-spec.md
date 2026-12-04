@@ -122,6 +122,7 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | `request_account_deletion` | 없음 | `Row` | 검증된 사용자 전체의 앱 데이터 및 Auth 삭제 요청 |
 | `retry_deletion_job` | `job_id: UUID` | `Row` | 같은 사용자의 실패 작업을 재개. 상위에 흡수된 작업은 변경 없이 반환 |
 | `get_deletion_job` | `job_id: UUID` | `Row` |  |
+| `has_open_account_deletion` | 없음 | `bool` | 현재 사용자의 계정 삭제 작업 중 `completed`가 아닌 작업이 있는지 조회. 다른 종류의 작업과 생성 순서에 영향받지 않음 |
 | `list_deletion_jobs` | `*`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
 
 대화·전사 확정·프로필 발행·검색과 위 삭제 요청·서명 등록·재시도 함수는 서버 전용 SQL 함수를 호출합니다. 조회에는 인증한 사용자 토큰을 사용합니다. `DeletionWorker.run_once()`는 백엔드 작업 처리기에서만 호출하며, 파일·DB·Auth 순서로 처리를 진행합니다.

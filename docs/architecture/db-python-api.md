@@ -72,6 +72,7 @@ user_db = await db.for_user(access_token)
 | get_current_style_profile | persona_id: UUID | Row 또는 None, ready 프로필만 |
 | save_record_chunks | text_version_id: UUID, *, embedding_model: str, chunks: Sequence[ChunkInput] | list[Row], 확정 자료의 chunk 일괄 INSERT. 1회 요청으로 원자적 저장 |
 | get_deletion_job | job_id: UUID | Row |
+| has_open_account_deletion | 없음 | bool, 현재 사용자의 완료되지 않은 계정 삭제 작업 존재 여부 |
 | list_deletion_jobs | *, limit: int=50, offset: int=0 | list[Row] |
 
 `ChunkInput(chunk_no: int, content: str, embedding: Sequence[float])`: 번호는 0 이상, 내용은 공백이 아닌 문자열, 벡터는 유한한 숫자로 구성된 비영 벡터. 배치 내부 번호 중복 및 차원 혼합을 거부한다.

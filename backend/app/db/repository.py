@@ -602,6 +602,11 @@ class UserDatabase:
         return _one(await self._select("deletion_jobs", select=",".join(DELETION_JOB_FIELDS),
             id="eq." + _id(job_id), limit="1"))
 
+    async def has_open_account_deletion(self) -> bool:
+        """Check the current user's open account deletion job."""
+        return bool(await self._select("deletion_jobs", select="user_id",
+            target_type="eq.account", status="neq.completed", limit="1"))
+
     async def list_deletion_jobs(self, *, limit: int = 50, offset: int = 0) -> list[Row]:
         return await self._select("deletion_jobs", select=",".join(DELETION_JOB_FIELDS),
             **_page(limit, offset), order="created_at.desc,id.desc")

@@ -5,12 +5,12 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from app import db
 from app.core.auth import get_user_db
-from app.services.deletion import ensure_account_not_deleting
 from app.core.errors import INVALID_INPUT_MESSAGE, AppError
 from app.db import UserDatabase
 from app.schemas.session import SessionCreate, SessionList, SessionOut
 from app.schemas.turn import TurnList
 from app.services import turn_stages as stages
+from app.services.deletion import account_write
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +19,11 @@ router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 @router.post("", response_model=SessionOut, status_code=201, summary="대화방 생성")
 async def create_session(req: SessionCreate, user_db: UserDatabase = Depends(get_user_db)):
-    await ensure_account_not_deleting(user_db)
     try:
-        return await user_db.create_session(
-            req.persona_id, ai_notice_ack_at=req.ai_notice_ack_at, title=req.title, session_id=req.session_id
-        )
+        async with account_write(user_db):
+            return await user_db.create_session(
+                req.persona_id, ai_notice_ack_at=req.ai_notice_ack_at, title=req.title, session_id=req.session_id
+            )
     except db.ValidationError:
         # 형식은 요청 검증에서 이미 확인했으므로 남는 경우는 확인 시각이 미래인 것이다.
         raise AppError(422, "INVALID_INPUT", INVALID_INPUT_MESSAGE, retryable=False, field="ai_notice_ack_at") from None
@@ -68,6 +68,6 @@ async def list_turns(
 
 @router.delete("/{session_id}", status_code=204, summary="대화 삭제 (DB 행만)")
 async def delete_session(session_id: UUID, user_db: UserDatabase = Depends(get_user_db)):
-    await ensure_account_not_deleting(user_db)
-    await user_db.delete_session_rows(session_id)
+    async with account_write(user_db):
+        await user_db.delete_session_rows(session_id)
     return Response(status_code=204)
