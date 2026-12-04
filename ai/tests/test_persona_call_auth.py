@@ -89,7 +89,21 @@ def assert_private_logs(case, logs, status):
     for record, line in zip(logs.records, messages):
         case.assertIsNone(record.exc_info)
         if line.startswith("{"):
-            assert_private_timing(case, line)
+            row = json.loads(line)
+            if row.get("event") == "request_timing":
+                assert_private_timing(case, line)
+            else:
+                case.assertEqual(record.levelname, "ERROR")
+                case.assertEqual(set(row), {
+                    "request_id", "stage", "exception_type", "finish_reason", "output_tokens",
+                })
+                case.assertRegex(row["request_id"], r"^[0-9a-f-]{36}$")
+                case.assertIn(row["stage"], {"parse", "validate", "citation", "trailing_json", "build"})
+                case.assertRegex(row["exception_type"], r"^\w+$")
+                case.assertIn(row["finish_reason"], {"stop", "length", None})
+                if row["output_tokens"] is not None:
+                    case.assertIs(type(row["output_tokens"]), int)
+                    case.assertGreaterEqual(row["output_tokens"], 0)
             continue
         if re.fullmatch(normal, line):
             continue
