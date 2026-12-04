@@ -142,6 +142,9 @@ class Database:
         upstream_code = data.get("code")
         code = upstream_code if isinstance(upstream_code, str) and re.fullmatch(r"[A-Z0-9]{5}|PGRST[0-9]{3}", upstream_code) else None
         if response.status == 401 or path == "/auth/v1/user" and response.status in (400, 403, 422):
+            # 토큰은 유효하지만 그 로그인 계정이 이미 없는 경우만 구별해 둔다(계정 삭제 완료 판정).
+            if path == "/auth/v1/user" and "user_not_found" in (data.get("error_code"), upstream_code):
+                raise AuthenticationError(code="user_not_found")
             raise AuthenticationError(code=code)
         # PostgREST returns SQLSTATE 55000 as HTTP 500. Classify known database
         # state/constraint errors first; they are not a network/service outage.
@@ -159,6 +162,22 @@ class Database:
         if response.status in (429, 502, 503, 504) or response.status >= 500:
             raise DatabaseUnavailableError(code=code, outcome_unknown=method != "GET")
         raise DatabaseError(code=code)
+
+    async def account_deletion_status(self, auth_user_id: Identifier) -> str | None:
+        """로그인 계정이 사라진 사용자의 가장 최근 계정 삭제 작업 상태. 작업이 없으면 None.
+
+        서버 키 조회라 `auth_user_id`는 Supabase Auth가 `user_not_found`로 답한 토큰의 `sub`만 넘긴다.
+        계정 작업의 `target_id`는 `user_id`가 비어도 남는다.
+        """
+        rows = _rows(await self._request("GET", "/rest/v1/deletion_jobs", server=True, params={
+            "select": "status", "target_type": "eq.account", "target_id": "eq." + _id(auth_user_id),
+            "order": "created_at.desc,id.desc", "limit": "1"}))
+        if not rows:
+            return None
+        status = rows[0].get("status")
+        if status not in ("pending", "running", "failed", "completed"):
+            raise DatabaseError(code="invalid_response")
+        return status
 
     async def for_user(self, access_token: str) -> UserDatabase:
         if (not isinstance(access_token, str) or not access_token or not access_token.isascii() or len(access_token) > 16384

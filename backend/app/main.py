@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.body_limit import BodyLimitMiddleware
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
-from app.routers import chat, health, personas, records, sessions, speech
+from app.routers import chat, deletion, health, personas, records, sessions, speech
 
 settings = get_settings()
 
@@ -15,7 +17,28 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """`DELETION_WORKER_ENABLED=true`일 때만 삭제 worker를 백그라운드로 시작하고, 종료할 때 멈춘다."""
+    task = None
+    stop = asyncio.Event()
+    if settings.deletion_worker_enabled:
+        from app.core.auth import get_database
+        from app.db import DeletionWorker
+        from app.services.deletion_runner import run_forever
+
+        task = asyncio.create_task(run_forever(
+            DeletionWorker(get_database()), poll_seconds=settings.deletion_worker_poll_seconds, stop=stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        if task is not None:
+            await task
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.app_name,
     version=settings.app_version,
     description="레플리카(인간 복제 보험 서비스) 백엔드 API. 모든 AI 응답은 AI 생성 콘텐츠입니다.",
@@ -37,5 +60,6 @@ app.include_router(health.router)
 app.include_router(personas.router)
 app.include_router(sessions.router)
 app.include_router(records.router)
+app.include_router(deletion.router)
 app.include_router(chat.router)
 app.include_router(speech.router)

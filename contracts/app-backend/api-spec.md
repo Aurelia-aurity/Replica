@@ -53,11 +53,11 @@
 | POST | [`/text-versions/{text_version_id}/confirm`](#a-textver-confirm) | 전사문 확정 | 제안 | 고도화 1·2 · #10 |
 | GET | [`/personas/{persona_id}/style-profile`](#a-profile) | 현재 말투 프로필·분석 상태 조회 | 제안 | 고도화 1 · #10, #113 |
 | POST | [`/personas/{persona_id}/style-profile/analysis`](#a-analysis) | 말투 프로필 분석 시작·재요청 | 제안 | 고도화 1 · #113 |
-| DELETE | [`/records/{record_id}`](#a-record-del) | 기록 삭제 요청 | 제안 | 고도화 2 · #11, #123 |
-| DELETE | [`/personas/{persona_id}`](#a-persona-del) | 대화 상대 삭제 요청 | 제안 | 고도화 2 · #123 |
-| GET | [`/deletion-jobs · /deletion-jobs/{job_id}`](#a-jobs) | 삭제 진행·부분 실패 확인 | 제안 | 고도화 2 · #11, #123 |
-| POST | [`/deletion-jobs/{job_id}/retry`](#a-job-retry) | 실패한 삭제 작업 다시 시작 | 제안 | 고도화 2 · #123 |
-| DELETE | [`/account`](#a-account-del) | 계정 전체 삭제 요청 | 제안 | 고도화 2 · #123 |
+| DELETE | [`/records/{record_id}`](#a-record-del) | 기록 삭제 요청 | 구현 | 고도화 2 · #11, #123 |
+| DELETE | [`/personas/{persona_id}`](#a-persona-del) | 대화 상대 삭제 요청 | 구현 | 고도화 2 · #123 |
+| GET | [`/deletion-jobs · /deletion-jobs/{job_id}`](#a-jobs) | 삭제 진행·부분 실패 확인 | 구현 | 고도화 2 · #11, #123 |
+| POST | [`/deletion-jobs/{job_id}/retry`](#a-job-retry) | 실패한 삭제 작업 다시 시작 | 구현 | 고도화 2 · #123 |
+| DELETE | [`/account`](#a-account-del) | 계정 전체 삭제 요청 | 구현 | 고도화 2 · #123 |
 
 기록 파일은 `POST /records` 응답의 서명 업로드 정보로 Storage에 직접 올립니다(API 목록에는 넣지 않음). 아래 '기록 파일 업로드'를 참고하세요.
 
@@ -170,6 +170,8 @@
 
 #### 삭제 작업의 상태와 처리 규칙
 
+삭제 API와 401 계정 삭제 신호는 백엔드에 구현했고 가짜 DB·가짜 Supabase 응답으로 시험했습니다. 개발 DB 적용(#145의 후속 SQL)과 실제 Storage·Auth 확인은 아직 하지 않았습니다.
+
 삭제 요청은 작업을 만들 뿐 삭제가 끝난 것이 아닙니다. 삭제 worker(백엔드 프로세스의 백그라운드 작업)가 남은 단계를 처리하고, 앱은 작업 객체로 진행을 확인합니다. 아래 규칙은 모두 제안입니다(#123). 기록·대화 상대·계정 삭제와 앱·DB가 같은 상태 모델을 쓰도록 이 절을 기준으로 삼습니다.
 
 | 항목 | 내용 |
@@ -178,7 +180,7 @@
 | 완료 조건 | `status = completed`이고 `remaining_steps`가 비어 있을 때만 완료입니다(앱의 현재 판정과 같음). `finished_at`은 DB 제약상 `completed`일 때 항상 있으므로 앱이 따로 확인하지 않아도 됩니다. 한 단계라도 남거나 실패하면 완료가 아니며 부분 실패를 성공으로 표시하지 않습니다. 계정 삭제는 로그인 계정이 사라져 이 객체를 조회할 수 없으므로 'DELETE /account'의 완료 판정을 따릅니다 |
 | 단계(`remaining_steps`) | `storage`(Storage 원본 객체) · `external_index`(외부 색인·검색 서비스의 자료. 지금은 대상 없음) · `adapter`(학습 산출물. 지금은 대상 없음) · `database`(DB 행: 전사문·조각·프로필 연결·기록 등) · `auth`(Supabase 로그인 계정. 계정 삭제에만). 대상이 없는 단계는 처음부터 목록에 넣지 않습니다 |
 | 처리 순서와 표시 순서 | 서버는 `storage` → `external_index` → `adapter` → `database` → `auth`(남은 것만) 순서로 처리하며, Storage 원본을 먼저 지운 뒤에만 DB 행을 지웁니다(DB가 이 순서를 강제). 단계는 끝날 때마다 바로 `remaining_steps`에서 빠지고 같은 단계를 다시 처리해도 결과가 같습니다(멱등). 앱은 화면의 단계 목록 순서를 스스로 정하고, 단계가 끝났는지는 `remaining_steps`에 남아 있는지로만 판단하며 처리 순서에 의존하지 않습니다 |
-| Storage 완료 확정(이미 발급된 업로드 권한) | 삭제를 요청하면 **그 뒤로는 새 서명이 앱에 나가지 않습니다.** 삭제 표시 뒤에 시작한 재예약은 404이고, 삭제 표시 전에 시작해 Storage에서 서명을 받은 요청도 백엔드가 그 서명을 앱에 돌려주기 직전에 실제 `expires_at`을 DB에 등록하므로(기록이 이미 삭제 중이면 등록이 거절되어 그 서명을 버리고 404로 응답하며 앱에는 전달되지 않음) 삭제 표시와 겹쳐도 새어 나가지 않습니다(DB 계약의 '발급 등록'). 등록에 성공해 이미 앱에 돌려준 서명 업로드 URL은 별도 로그인 없이 최대 약 2시간(서명의 `expires_at`) 유효하고 서버가 취소할 수 없어, 파일을 지운 뒤에도 그 URL로 다시 올라올 수 있습니다. 그래서 `storage` 단계는 경로마다 '쓰기 가능 종료 시각'(`write_deadline`)이 지난 뒤 최종 확인을 마쳐야 닫힙니다. 기준 시각은 삭제 요청 때 정합니다. 등록된 서명 만료 시각 중 가장 늦은 값에 여유(5분)를 더합니다(임시 값. 등록 기능 이전의 기존 기록은 기록이 `uploading`이면 요청 시각에, 그 밖이면 요청 직전 기록의 마지막 갱신 시각에 서명 최대 유효시간(2시간)을 더한 상한을 쓰며, 이미 지났으면 기다리지 않습니다). worker는 먼저 객체를 지우고, 기준 시각이 남았으면 `pending`과 `next_attempt_at`(가장 늦은 기준 시각)으로 기다립니다(재시도 횟수를 쓰지 않고 `last_error_code`는 `null`). 기준 시각이 지난 뒤 객체가 없음을 다시 확인하고 남아 있으면 다시 지운 뒤 확인해야 `storage`를 끝냅니다. 기준 시각을 알 수 없거나 확인하지 못하면 `storage`를 닫지 않고 미완료로 둡니다. 기록 삭제·업로드 취소·대화 상대 삭제·계정 삭제가 같은 규칙을 따르며 Storage에 서명 취소 기능이 있다고 가정하지 않습니다 |
+| Storage 완료 확정(이미 발급된 업로드 권한) | 삭제를 요청하면 **그 뒤로는 새 서명이 앱에 나가지 않습니다.** 삭제 표시 뒤에 시작한 재예약은 404이고, 삭제 표시 전에 시작해 Storage에서 서명을 받은 요청도 백엔드가 그 서명을 앱에 돌려주기 직전에 실제 `expires_at`을 DB에 등록하므로(기록이 이미 삭제 중이면 등록이 거절되어 그 서명을 버리고 404로 응답하며 앱에는 전달되지 않음) 삭제 표시와 겹쳐도 새어 나가지 않습니다(DB 계약의 '발급 등록'). 등록에 성공해 이미 앱에 돌려준 서명 업로드 URL은 별도 로그인 없이 최대 약 2시간(서명의 `expires_at`) 유효하고 서버가 취소할 수 없어, 파일을 지운 뒤에도 그 URL로 다시 올라올 수 있습니다. 그래서 `storage` 단계는 경로마다 '쓰기 가능 종료 시각'(`write_deadline`)이 지난 뒤 최종 확인을 마쳐야 닫힙니다. 기준 시각은 삭제 요청 때 정합니다. 등록된 서명 만료 시각 중 가장 늦은 값에 여유(5분)를 더합니다(임시 값. 등록 기능 이전의 기존 기록은 기록이 `uploading`이면 요청 시각에, 그 밖이면 요청 직전 기록의 마지막 갱신 시각에 서명 최대 유효시간(2시간)과 여유(5분)를 더한 상한을 쓰며, 이미 지났으면 기다리지 않습니다). worker는 먼저 객체를 지우고, 기준 시각이 남았으면 `pending`과 `next_attempt_at`(가장 늦은 기준 시각)으로 기다립니다(재시도 횟수를 쓰지 않고 `last_error_code`는 `null`). 기준 시각이 지난 뒤 객체가 없음을 다시 확인하고 남아 있으면 다시 지운 뒤 확인해야 `storage`를 끝냅니다. 기준 시각을 알 수 없거나 확인하지 못하면 `storage`를 닫지 않고 미완료로 둡니다. 기록 삭제·업로드 취소·대화 상대 삭제·계정 삭제가 같은 규칙을 따르며 Storage에 서명 취소 기능이 있다고 가정하지 않습니다 |
 | 소유권 | worker가 작업을 집을 때 소유 토큰(`lease_token`)을 받고, 진행을 알리거나 단계를 끝낼 때마다 이 토큰을 함께 보냅니다. 토큰이 다르면(예: 5분 넘게 갱신이 없어 다른 시도가 이어받은 뒤에 도착한 이전 시도의 늦은 완료·실패) 서버가 거절하고 아무것도 바꾸지 않습니다. 한 작업에는 한 번에 하나의 소유 토큰만 유효합니다 |
 | 진행 신호와 이어받기 | 처리 중인 worker는 일정 간격(예: 30초)마다 `updated_at`을 갱신해 진행 중임을 알립니다. `running`이 5분(임시 값) 동안 갱신되지 않을 때만 멈춘 것으로 보고 다른 시도가 새 소유 토큰으로 `remaining_steps`부터 이어받습니다. 개별 Storage·DB 호출에는 이보다 훨씬 짧은 시간 제한을 둡니다 |
 | 시도와 자동 재시도 | worker가 작업을 집을 때마다 `attempt_count`가 1 올라갑니다(누적). 단계가 실패하면 `last_error_code`를 남기고, 자동 재시도 횟수가 남아 있으면 작업을 `pending`으로 돌리고 `next_attempt_at`(1분·5분·30분 뒤, 임시 값)을 정합니다. 3번을 다 쓰고도 실패하면 `failed`로 멈춥니다. 작업을 집는 순간 `next_attempt_at`은 `null`이 됩니다. 로그인 계정이 이미 사라져 소유자가 `null`이 된 미완료 작업(고아 작업)은 대상 종류와 단계에 관계없이 이 횟수 제한 없이 `pending`으로 계속 다시 시도합니다('DELETE /account'의 '앞 단계에서 로그인 계정이 먼저 사라진 경우') |
@@ -1015,7 +1017,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-record-del"></a>
 
-#### `DELETE /records/{record_id}` (제안) — 기록 삭제 요청
+#### `DELETE /records/{record_id}` (구현) — 기록 삭제 요청
 
 | 항목 | 내용 |
 |---|---|
@@ -1059,7 +1061,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-persona-del"></a>
 
-#### `DELETE /personas/{persona_id}` (제안) — 대화 상대 삭제 요청
+#### `DELETE /personas/{persona_id}` (구현) — 대화 상대 삭제 요청
 
 | 항목 | 내용 |
 |---|---|
@@ -1095,7 +1097,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-jobs"></a>
 
-#### `GET /deletion-jobs · /deletion-jobs/{job_id}` (제안) — 삭제 진행·부분 실패 확인
+#### `GET /deletion-jobs · /deletion-jobs/{job_id}` (구현) — 삭제 진행·부분 실패 확인
 
 | 항목 | 내용 |
 |---|---|
@@ -1140,7 +1142,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-job-retry"></a>
 
-#### `POST /deletion-jobs/{job_id}/retry` (제안) — 실패한 삭제 작업 다시 시작
+#### `POST /deletion-jobs/{job_id}/retry` (구현) — 실패한 삭제 작업 다시 시작
 
 | 항목 | 내용 |
 |---|---|
@@ -1180,7 +1182,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-account-del"></a>
 
-#### `DELETE /account` (제안) — 계정 전체 삭제 요청
+#### `DELETE /account` (구현) — 계정 전체 삭제 요청
 
 | 항목 | 내용 |
 |---|---|
@@ -1341,11 +1343,11 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | STT 단계 실패 (시간 초과 포함) | 502 | `STT_FAILED` (`stage: stt`) | `음성을 글자로 바꾸지 못했어요. 다시 시도해 주세요.` | 구현됨 (`/chat/voice`) | `/chat/voice` | true |
 | TTS 단계 실패 (시간 초과 포함). 단독 재시도·단독 호출 | 502 | `TTS_FAILED` (`stage: tts`) | `음성 합성에 실패했어요. 답변 글은 그대로 볼 수 있으니, 잠시 후 다시 시도해 주세요.` | 구현됨 (`/chat/turns/{turn_id}/tts`). `/chat/voice`의 TTS 실패는 아래 '오류가 아닌 부분 실패' | `/chat/turns/{turn_id}/tts` | true |
 | 로그인하지 않음, 토큰 없음·만료·잘못됨 | 401 | `UNAUTHENTICATED` | `로그인이 필요하거나 만료되었어요. 다시 로그인해 주세요.` | 구현됨 | 인증 필요 API 전부 (`/health` 제외. 꺼져 있는 개발용 `/stt`·`/tts`는 켠 `dev` 환경에서 로그인이 필요하고 `local`에서만 필요 없음). 재로그인 안내는 계정이 남아 있는 경우에 한정하며 계정 삭제를 요청한 뒤 만료된 경우는 완료 여부를 단정하지 않음 | false |
-| 계정 삭제가 끝나 로그인 계정이 사라짐 | 401 | `ACCOUNT_DELETED` | `계정 삭제가 끝났어요.` | 제안 (#123) | 인증 필요 API 전부(삭제된 사용자의 토큰이고 계정 삭제 작업이 `completed`일 때만) | false |
-| 로그인 계정은 사라졌지만 계정 삭제 작업이 끝나지 않음 | 401 | `ACCOUNT_DELETION_INCOMPLETE` | `계정 삭제를 마무리하고 있어요.` | 제안 (#123) | 인증 필요 API 전부(삭제된 사용자의 토큰이고 계정 삭제 작업이 `completed`가 아닐 때) | true |
+| 계정 삭제가 끝나 로그인 계정이 사라짐 | 401 | `ACCOUNT_DELETED` | `계정 삭제가 끝났어요.` | 구현됨 (#123) | 인증 필요 API 전부(삭제된 사용자의 토큰이고 계정 삭제 작업이 `completed`일 때만) | false |
+| 로그인 계정은 사라졌지만 계정 삭제 작업이 끝나지 않음 | 401 | `ACCOUNT_DELETION_INCOMPLETE` | `계정 삭제를 마무리하고 있어요.` | 구현됨 (#123) | 인증 필요 API 전부(삭제된 사용자의 토큰이고 계정 삭제 작업이 `completed`가 아닐 때) | true |
 | 없거나 남의 항목 | 404 | `NOT_FOUND` | `찾을 수 없는 항목이에요. 목록을 새로고침해 주세요.` | 구현됨 | 항목 id를 받는 모든 API. 다른 사용자의 항목과 삭제 중인 항목도 같은 응답. 단 삭제 요청(`DELETE`)은 진행 중이거나 실패한 같은 대상의 열린 작업이 있으면 404가 아니라 같은 작업 202(기록·대화 상대 행이 이미 지워졌어도 같음) | false |
 | 이미 처리 중이거나 상태가 바뀜 | 409 | `CONFLICT` | `이미 처리 중이거나 상태가 바뀌었어요. 새로고침 후 다시 시도해 주세요.` | 구현됨 | 상태가 바뀔 수 있는 API | false |
-| 계정 삭제가 끝나기 전임(`failed` 포함) | 409 | `ACCOUNT_DELETING` | `계정 삭제가 진행 중이에요. 완료될 때까지 새로 만들거나 바꿀 수 없어요.` | 제안 (#123) | 삭제 작업 조회·다시 시작, 같은 계정의 `DELETE /account`(진행 중이거나 실패한 같은 작업 202)를 뺀 쓰기 API | false |
+| 계정 삭제가 끝나기 전임(`failed` 포함) | 409 | `ACCOUNT_DELETING` | `계정 삭제가 진행 중이에요. 완료될 때까지 새로 만들거나 바꿀 수 없어요.` | 구현됨 (#123) | 삭제 작업 조회·다시 시작, 같은 계정의 `DELETE /account`(진행 중이거나 실패한 같은 작업 202)를 뺀 쓰기 API | false |
 | DB·Storage에 일시적으로 연결하지 못함 | 503 | `DB_UNAVAILABLE` | `일시적으로 저장소에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.` | DB는 구현됨, Storage 연결 실패는 제안 | DB·Storage를 쓰는 모든 API | true |
 | 업로드 완료를 알렸지만 원본이 없음 | 409 | `UPLOAD_MISSING` | `업로드가 끝나지 않았어요. 파일을 다시 올려 주세요.` | 제안 (현재 구현은 `CONFLICT`) | `/records/{record_id}/uploaded` | true |
 | 올린 원본의 크기가 예약한 크기와 다름 | 409 | `UPLOAD_SIZE_MISMATCH` | `올린 파일의 크기가 예약한 크기와 달라요. 기록을 지우고 다시 올려 주세요.` | 제안 (현재 구현은 `CONFLICT`) | `/records/{record_id}/uploaded` | false |

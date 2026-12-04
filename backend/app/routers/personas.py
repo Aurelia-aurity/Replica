@@ -9,6 +9,7 @@ from app.core.auth import get_user_db
 from app.core.errors import AppError, INVALID_INPUT_MESSAGE
 from app.db import UserDatabase
 from app.schemas.persona import PersonaCreate, PersonaList, PersonaOut, PersonaPatch
+from app.services.deletion import ensure_account_not_deleting
 
 router = APIRouter(prefix="/personas", tags=["personas"])
 
@@ -32,6 +33,7 @@ class PersonaPatchRoute(APIRoute):
 
 @router.post("", response_model=PersonaOut, status_code=201, summary="대화 상대 생성")
 async def create_persona(req: PersonaCreate, user_db: UserDatabase = Depends(get_user_db)):
+    await ensure_account_not_deleting(user_db)
     return await user_db.create_persona(req.name, persona_id=req.persona_id)
 
 
@@ -53,6 +55,7 @@ async def get_persona(persona_id: UUID, user_db: UserDatabase = Depends(get_user
 async def patch_persona(
     persona_id: UUID, fields: PersonaPatch, user_db: UserDatabase = Depends(get_user_db),
 ):
+    await ensure_account_not_deleting(user_db)
     return await user_db.update_persona_addresses(persona_id, fields)
 
 
