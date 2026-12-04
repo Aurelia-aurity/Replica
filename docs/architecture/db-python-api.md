@@ -21,7 +21,7 @@
 - 기존 DB SQL 함수 8개 호출과 persona/session/record/text/profile/chunk/deletion-job의 저장·조회.
 - 함수 명세·호출 예시·반환 구조·테스트·환경변수 예시 문서화.
 
-범위 제외: HTTP 라우트, 회원가입/로그인 화면, 실제 AI/STT/TTS 실행, 파일 업로드/삭제, private 버킷 생성, 삭제 worker, persona/계정 전체 삭제.
+범위 제외: HTTP 라우트, 회원가입/로그인 화면, 실제 AI/STT/TTS 실행, 파일 업로드, private 버킷 생성 및 삭제 worker 배포.
 
 ### 함수 사용 명세
 
@@ -91,6 +91,10 @@ user_db = await db.for_user(access_token)
 | publish_style_profile | persona_id: UUID, *, source_revision: int, content: dict, model_name: str, source_ids: Sequence[UUID] | Row, 생성 당시 자료 개정 번호와 확정 출처 검증 |
 | search_record_chunks | persona_id: UUID, *, embedding_model: str, query_embedding: Sequence[float], limit: int=10, min_similarity: float=0.5 | list[Row], chunk_id/record_id/text_version_id/content/similarity |
 | request_record_deletion | record_id: UUID | Row, 삭제 job. 실제 파일 삭제 완료가 아님 |
+| register_record_upload | record_id: UUID, *, expires_at: datetime | Row |
+| request_persona_deletion | persona_id: UUID | Row |
+| request_account_deletion | 없음 | Row |
+| retry_deletion_job | job_id: UUID | Row |
 
 2026-10-28 통합 보완: `start_chat_stage`는 선택 인자 `request_id: UUID | None=None`를 추가로 받는다(LLM만). `finish_chat_stage`는 `total_ms: int | None=None`, `finish_reason: stop/length | None=None`, `request_id: UUID | None=None`를 추가로 받는다. 종료 사유는 LLM 성공에서만 가능하며 요청 ID는 시작한 시도와 일치해야 한다. 확장 인자가 있으면 v2 RPC를 사용한다. 기존 인자만 쓰는 호출과 SQL 8개는 유지한다. 신규 배포 SQL은 `infra/supabase/weekend_integration.sql`이며 이 SQL을 적용하기 전에는 확장 인자를 사용하지 않는다.
 
@@ -144,7 +148,7 @@ TTS 실패는 이미 완료된 답변 텍스트를 제거하지 않는다.
 - #6, #7: 대화 API에서 단계별 저장·조회 모듈 사용
 - #8: JWT 전달 계약 및 요청마다 for_user 호출
 - #9, #10: 업로드 예약·상태 및 초안 확정
-- #11: 실제 파일/프로필/계정 삭제 worker는 별도 연동
+- #123: `DeletionWorker`를 실행할 백엔드 스케줄러와 삭제 HTTP 경로는 별도 연동
 - #12: 대화 이력 저장·조회·DB 행 삭제
 - #15, #21: AI 호출/배포 환경과 저장 모듈 연결
 
@@ -194,8 +198,12 @@ profile = await user_db.publish_style_profile(
     source_ids=[source["id"] for source in snapshot["sources"]],
 )
 job = await user_db.request_record_deletion(record["id"])
-# job 생성은 실제 파일 삭제 완료가 아니다. 별도 worker가 나머지 단계를 처리한다.
+# 별도 백엔드 작업 스케줄러에서 실행한다.
+from app.db import DeletionWorker
+await DeletionWorker(database).run_once()
 ```
+
+업로드 경로는 Storage에서 서명을 받은 직후 앱 응답을 만들기 전에 `await user_db.register_record_upload(record_id, expires_at=upload.expires_at)`을 실행한다. `NotFoundError`면 404, DB 이용 불가면 503으로 응답하고 받은 서명을 폐기한다. 작업자의 반환 행은 내부 처리에만 쓰고, 사용자에게는 `get_deletion_job()`이나 `list_deletion_jobs()`를 통해 공개 필드를 반환한다.
 
 - 목록 순서는 생성 시각 내림차순 + UUID 내림차순이며, turn만 turn_no 오름차순이다. offset 페이지는 조회 중 새 행이 추가되면 중복/이동할 수 있다. 고정 snapshot을 보장하는 페이지는 아니다.
 - 전체 텍스트 버전 및 개인화 출처는 100건씩 페이지를 수집한다. Data API의 최대 반환 행 설정은 최소 100 이상이어야 한다. 수집 도중 원본이 바뀌면 publish_style_profile의 개정 번호 검증에서 충돌로 거부한다.
