@@ -53,7 +53,7 @@ async def get_persona(persona_id: UUID, user_db: UserDatabase = Depends(get_user
 async def patch_persona(
     persona_id: UUID, fields: PersonaPatch, user_db: UserDatabase = Depends(get_user_db),
 ):
-    return await user_db.update_persona_addresses(persona_id, fields)
+    return await user_db.update_persona_addresses(persona_id, fields=fields)
 
 
 router.add_api_route(

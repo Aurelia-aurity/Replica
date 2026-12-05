@@ -16,7 +16,7 @@ async def test_persona_patch_sends_only_normalized_fields_with_verified_user():
     transport = FakeTransport()
     user = await Database(SETTINGS, transport=transport).for_user("token-a")
 
-    row = await user.update_persona_addresses(UUID(P), {"provider_address": " \t "})
+    row = await user.update_persona_addresses(UUID(P), fields={"provider_address": " \t "})
 
     assert row["id"] == P
     assert transport.calls[1:] == [{
@@ -42,7 +42,7 @@ async def test_persona_patch_rejects_rpc_error_or_wrong_owner(
     transport.responses[("POST", RPC_PATH)] = [response]
 
     with pytest.raises(error_type) as error:
-        await user.update_persona_addresses(P, {"display_name": "합성 표시 이름"})
+        await user.update_persona_addresses(P, fields={"display_name": "합성 표시 이름"})
 
     assert error.value.code == code
 
@@ -62,6 +62,6 @@ async def test_invalid_persona_patch_does_not_call_rpc(
     transport.calls.clear()
 
     with pytest.raises(ValidationError):
-        await user.update_persona_addresses(persona_id, fields)
+        await user.update_persona_addresses(persona_id, fields=fields)
 
     assert transport.calls == []
