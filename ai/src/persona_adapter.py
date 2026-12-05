@@ -3,7 +3,7 @@ from dataclasses import asdict
 import json
 import logging
 import traceback
-from typing import Protocol
+from typing import Literal, Protocol
 
 from inference import ContextLimitExceeded, Generated, Prepared, Request
 from persona_contract import JSON, PersonaGenerated, PersonaRequest
@@ -12,16 +12,58 @@ from rag.retrieval_v2 import evidence_json
 from request_timing import timed
 
 
-def log_failure(request_id: str, error: Exception) -> None:
-    """Record persona500 location/type, never exception values or frame locals."""
-    stack = [
-        {"file": frame.f_code.co_filename.rsplit("/", 1)[-1],
-         "function": frame.f_code.co_name, "line": line}
-        for frame, line in traceback.walk_tb(error.__traceback__)
-    ]
-    logging.getLogger("baseline.http").error(
-        "request_id=%s status=500 exception_type=%s stack=%s",
-        request_id, type(error).__name__, json.dumps(stack, ensure_ascii=True))
+PostprocessStage = Literal["parse", "validate", "citation", "trailing_json", "build"]
+
+
+class TrailingJSONError(ValueError):
+    """A suffix after the first object contains an object or array opener."""
+
+
+class CandidateFieldsError(ValueError):
+    """The first object does not conform to the expected field shape."""
+
+
+class CandidateCitationError(ValueError):
+    """The first object uses invalid or duplicate evidence indices."""
+
+
+class PersonaPostprocessError(Exception):
+    """Pass only diagnostic metadata from the adapter to the HTTP failure logger."""
+
+    def __init__(self, stage: PostprocessStage, error: Exception, decoded: Generated):
+        super().__init__()
+        self.stage = stage
+        self.exception_type = type(error).__name__
+        self.finish_reason = decoded.finish_reason
+        self.output_tokens = decoded.output_tokens
+
+
+def log_failure(request_id: str, error: Exception, *,
+                result: PersonaGenerated | None = None) -> None:
+    """Record one Persona failure without exception values or frame locals."""
+    logger = logging.getLogger("baseline.http")
+    if isinstance(error, PersonaPostprocessError):
+        stage, exception_type = error.stage, error.exception_type
+        reason, tokens = error.finish_reason, error.output_tokens
+    elif result is not None:
+        stage, exception_type = "build", type(error).__name__
+        reason, tokens = result.finish_reason, result.output_tokens
+    else:
+        stack = [
+            {"file": frame.f_code.co_filename.rsplit("/", 1)[-1],
+             "function": frame.f_code.co_name, "line": line}
+            for frame, line in traceback.walk_tb(error.__traceback__)
+        ]
+        logger.error("request_id=%s status=500 exception_type=%s stack=%s",
+                     request_id, type(error).__name__, json.dumps(stack, ensure_ascii=True))
+        return
+    logger.error(json.dumps({
+        "request_id": request_id,
+        "stage": stage,
+        "exception_type": exception_type,
+        "finish_reason": reason if type(reason) is str and reason in ("stop", "length") else None,
+        "output_tokens": tokens if type(tokens) is int and tokens >= 0 else None,
+    }, separators=(",", ":")))
 
 
 class PersonaGenerator(Protocol):
@@ -53,7 +95,7 @@ def reduced_identity(request: PersonaRequest) -> PersonaIdentity:
 
 
 def parse_candidate(raw: str, request: PersonaRequest) -> tuple[str, tuple[str, ...]]:
-    """Parse internal 1-based citations; reject rather than repair invalid output."""
+    """Validate one JSON object and its citations; allow only non-JSON suffix text."""
     def unique_keys(pairs: list[tuple[str, JSON]]) -> dict[str, JSON]:
         result: dict[str, JSON] = {}
         for key, value in pairs:
@@ -62,17 +104,21 @@ def parse_candidate(raw: str, request: PersonaRequest) -> tuple[str, tuple[str, 
             result[key] = value
         return result
 
-    value = json.loads(raw, object_pairs_hook=unique_keys)
+    candidate = raw.lstrip(" \t\r\n")
+    value, end = json.JSONDecoder(object_pairs_hook=unique_keys).raw_decode(candidate)
     if not isinstance(value, dict) or set(value) != {"message", "evidence_used"}:
-        raise ValueError
+        raise CandidateFieldsError
     message, numbers = value["message"], value["evidence_used"]
     if (not isinstance(message, str) or not message.strip() or len(message) > 16000
             or not isinstance(numbers, list)):
-        raise ValueError
+        raise CandidateFieldsError
     if any(type(n) is not int or not 1 <= n <= len(request.evidence) for n in numbers):
-        raise ValueError
+        raise CandidateCitationError
     if len(set(numbers)) != len(numbers):
-        raise ValueError
+        raise CandidateCitationError
+    suffix = candidate[end:]
+    if "{" in suffix or "[" in suffix:
+        raise TrailingJSONError
     return message, tuple(request.evidence[n - 1].chunk_id for n in numbers)
 
 
@@ -148,9 +194,21 @@ class PersonaInference:
             Request(request.request_id, request.message, request.history, request.max_new_tokens,
                     prefix),
             prepared)
-        with timed("adapter_parse_guard"):
-            message, used = parse_candidate(decoded.message, request)
-            checked = check_reply(message, reduced_identity(request))
-            return PersonaGenerated(
-                checked.text, decoded.finish_reason, decoded.output_tokens,
-                () if checked.matched is not None else used, self.model_name)
+        stage: PostprocessStage = "parse"
+        try:
+            with timed("adapter_parse_guard"):
+                message, used = parse_candidate(decoded.message, request)
+                stage = "build"
+                checked = check_reply(message, reduced_identity(request))
+                return PersonaGenerated(
+                    checked.text, decoded.finish_reason, decoded.output_tokens,
+                    () if checked.matched is not None else used, self.model_name)
+        except CandidateFieldsError as error:
+            raise PersonaPostprocessError("validate", error, decoded) from error
+        except CandidateCitationError as error:
+            raise PersonaPostprocessError("citation", error, decoded) from error
+        except TrailingJSONError as error:
+            raise PersonaPostprocessError("trailing_json", error, decoded) from error
+        except Exception as error:
+            # The worker logs this once at the HTTP failure boundary.
+            raise PersonaPostprocessError(stage, error, decoded) from error

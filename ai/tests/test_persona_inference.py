@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from inference import ContextLimitExceeded
+from inference import ContextLimitExceeded, Generated
 from persona_adapter import PersonaInference, reduced_identity
 from persona_contract import parse_request
 from persona_guard import check_reply
@@ -63,6 +63,30 @@ class PersonaInferenceTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body["evidence_used"], [])
 
+    def test_first_complete_reply_is_unchanged_by_trailing_text_or_continued_tokens(self):
+        data = request()
+        message = '답변에 중괄호 }와 "인용부호"가 있어요.'
+        reply = json.dumps({"message": message, "evidence_used": [1]}, ensure_ascii=False)
+        engine = Engine()
+        with serving(server.Service(
+                engine, persona_generator=PersonaInference(engine, "test"))) as port:
+            for reason, tokens, suffix in (
+                ("stop", 40, "\n추가 설명입니다."),
+                ("length", 160, "\n\n생성이 계속되어 붙은 설명입니다."),
+            ):
+                with self.subTest(reason=reason):
+                    with patch.object(engine, "generate", side_effect=[
+                        Generated(reply, reason, tokens),
+                        Generated(reply + suffix, reason, tokens),
+                    ]):
+                        status, body = call(port, data, path=PATH)
+                        continued = call(port, data, path=PATH)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body["message"], message)
+                    self.assertEqual(body["finish_reason"], reason)
+                    self.assertEqual(body["evidence_used"], [data["evidence"][0]["chunk_id"]])
+                    self.assertEqual(continued, (200, body))
+
     def test_invalid_output_fails_once_without_baseline_recall(self):
         outputs = [
             '{"message":"a","evidence_used":[0]}',
@@ -76,6 +100,8 @@ class PersonaInferenceTests(unittest.TestCase):
             '{"message":" ","evidence_used":[]}',
             '{"message":"a","evidence_used":[],"extra":1}',
             '{"message":"a","message":"b","evidence_used":[]}',
+            '{"message":"a","evidence_used":[2]} {"message":"b","evidence_used":[1]}',
+            '[] {"message":"a","evidence_used":[]}',
             '```json\n{"message":"a","evidence_used":[]}\n```',
         ]
         for output in outputs:
