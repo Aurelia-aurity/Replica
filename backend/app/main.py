@@ -14,6 +14,9 @@ logging.basicConfig(
     level=settings.log_level,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+# HTTP 라이브러리의 상세 로그에는 응답 사유 문구나 헤더가 포함될 수 있다.
+for logger_name in ("httpx", "httpcore"):
+    logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 app = FastAPI(
     title=settings.app_name,

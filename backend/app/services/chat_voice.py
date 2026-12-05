@@ -18,7 +18,9 @@ from app.clients.tts import TTSClient
 from app.db import UserDatabase
 from app.schemas.chat import ChatVoiceResponse, Timings, TtsError, TurnTtsResponse, TurnTtsTimings
 from app.services import turn_stages as stages
-from app.services.chat_text import stored_finish_reason
+from app.services.chat_result import validate_saved_reply
+from app.services.turn_binding import TtsTarget, TurnKey, saved_transcript
+from app.services.turn_writes import record_total_ms
 
 
 async def handle_voice_turn(
@@ -43,42 +45,50 @@ async def _run(user_db, stt, llm, tts, session_id, turn_id, audio, filename, con
     turn = await user_db.create_chat_turn(
         session_id, turn_id, input_mode="voice", audio_sha256=hashlib.sha256(audio).hexdigest()
     )
-    turn = await stages.refresh_if_stale(user_db, turn)
+    TurnKey(turn_id, session_id).require(turn, "llm")
+    target = TtsTarget(user_db, TurnKey.from_row(turn, "tts"))
+    turn = await stages.refresh_if_stale(user_db, turn, target.turn)
     if stages.is_running(turn):
         raise stages.conflict()
 
     # 1) STT: 끝났으면 저장된 전사문을 쓴다.
     stt_ms = turn.get("stt_ms")
-    if turn["question_status"] == "done":
-        transcript = turn["question"]
+    if turn["question_status"] == "done" or turn["answer_status"] == "done":
+        transcript = saved_transcript(turn)
     else:
-        transcript, stt_ms = await stages.run_stt_stage(user_db, stt, turn_id, audio, filename, content_type)
+        transcript, stt_ms = await stages.run_stt_stage(user_db, stt, turn, audio, filename, content_type,
+                                                       expected=target.turn)
 
     # 2) LLM: 끝났으면 저장된 답변을 쓴다. 새로 실행하면 DB가 TTS 상태를 비운다.
-    llm_attempt = 0
     if turn["answer_status"] != "done":
-        result = await stages.run_llm_stage(user_db, llm, turn, transcript, with_audio=True)
+        result = await stages.run_llm_stage(user_db, llm, turn, transcript, expected=target.turn, with_audio=True)
         answer, finish_reason, model_name = result.text, result.finish_reason, result.model_name
-        llm_ms, llm_attempt, tts_status = result.llm_ms, result.attempt, None
+        llm_ms, tts_status = result.llm_ms, None
     else:
-        answer, finish_reason = turn["answer"], stored_finish_reason(turn)
-        model_name = turn.get("model_name") or llm.name
-        llm_ms, tts_status = turn.get("llm_ms"), turn.get("tts_status")
+        # 재사용하는 값이 응답 계약에 맞아야 외부 TTS에 넘길 수 있다.
+        saved = validate_saved_reply(turn, llm.name, 0)
+        completed = ChatVoiceResponse(
+            turn_id=saved.turn_id, transcript=transcript, answer=saved.answer,
+            finish_reason=saved.finish_reason, model_name=saved.model_name,
+            tts_status="failed", timings=Timings(stt_ms=stt_ms, llm_ms=saved.timings.llm_ms, total_ms=0),
+        )
+        answer, finish_reason, model_name = completed.answer, completed.finish_reason, completed.model_name
+        transcript, stt_ms = completed.transcript, completed.timings.stt_ms
+        llm_ms, tts_status = completed.timings.llm_ms, turn.get("tts_status")
 
     # 3) TTS: 실패해도 텍스트는 유지한다. 음성은 저장하지 않아 이미 끝난 턴은 다시 합성만 한다(DB는 그대로).
     if tts_status == "ready":
-        speech = await stages.synthesize(tts, answer, request_started=started)
+        speech = await stages.synthesize(tts, answer, request_started=started, target=target)
         tts_ms = speech.tts_ms
     else:
-        speech = await stages.run_tts_stage(user_db, tts, turn_id, answer, request_started=started)
+        speech = await stages.run_tts_stage(user_db, tts, turn, request_started=started)
         tts_ms = speech.tts_ms
 
     total_ms = stages.elapsed_ms(started)
-    # 이번 요청이 새로 실행한 마지막 단계에 전체 시간을 기록한다. TTS를 실행했으면 TTS, 아니면 LLM.
-    if speech.attempt:
-        await stages.record_total_ms(user_db, turn_id, "tts", speech.attempt, total_ms)
-    elif llm_attempt:
-        await stages.record_total_ms(user_db, turn_id, "llm", llm_attempt, total_ms)
+    # 확인된 TTS 시도에만 전체 시간을 기록한다. 재합성이나 저장 결과가 불명인 시도는 건너뛴다.
+    await _record_tts_total(user_db, speech, total_ms)
+    # 오디오가 없어도 전사문과 답변을 반환하므로 최초 생성 건을 확인한다.
+    await target.confirm()
 
     tts_error = None if speech.ok else TtsError(code="TTS_FAILED", message=stages.TTS_FAILED_MESSAGE)
     return ChatVoiceResponse(
@@ -104,17 +114,24 @@ async def handle_turn_tts(user_db: UserDatabase, tts: TTSClient, turn_id: UUID) 
     with stages.turn_errors(turn_id):
         started = time.perf_counter()
         turn = await user_db.get_turn(turn_id)
-        turn = await stages.refresh_if_stale(user_db, turn)
-        if turn["answer_status"] == "done" and turn.get("tts_status") == "ready":
-            speech = await stages.synthesize(tts, turn["answer"] or "", request_started=started)
+        TurnKey(turn_id).require(turn, "llm")
+        if turn["answer_status"] != "done":
+            raise stages.conflict()
+        target = TtsTarget(user_db, TurnKey.from_row(turn, "tts"))
+        turn = await stages.refresh_if_stale(user_db, turn, target.turn)
+        if turn["answer_status"] != "done":
+            raise stages.conflict()
+        answer = validate_saved_reply(turn, "unknown", 0).answer
+        if turn.get("tts_status") == "ready":
+            speech = await stages.synthesize(tts, answer, request_started=started, target=target)
         else:
-            # 상태 조건(답변 완료, tts_status 없음 또는 failed)은 start_chat_stage가 검사해 409로 돌려준다.
-            speech = await stages.run_tts_stage(user_db, tts, turn_id, turn["answer"] or "", request_started=started)
+            # 실행권 조건(tts_status 없음 또는 failed)은 start_chat_stage가 검사한다.
+            speech = await stages.run_tts_stage(user_db, tts, turn, request_started=started)
         total_ms = stages.elapsed_ms(started)
-        if speech.attempt:
-            await stages.record_total_ms(user_db, turn_id, "tts", speech.attempt, total_ms)
+        await _record_tts_total(user_db, speech, total_ms)
         if not speech.ok:
             raise stages.tts_failed_error()
+        await target.confirm()
         return TurnTtsResponse(
             turn_id=turn_id,
             tts_status="ready",
@@ -122,3 +139,11 @@ async def handle_turn_tts(user_db: UserDatabase, tts: TTSClient, turn_id: UUID) 
             audio_format=speech.audio_format,
             timings=TurnTtsTimings(tts_ms=speech.tts_ms, total_ms=total_ms),
         )
+
+
+async def _record_tts_total(user_db: UserDatabase, speech: stages.TtsStageResult, total_ms: int) -> None:
+    if (claim := speech.claim) is not None:
+        turn_id = claim.turn.id
+        claim.require(await user_db.get_turn(turn_id), "ready" if speech.ok else "failed")
+        await record_total_ms(user_db, turn_id, "tts", claim.number, total_ms,
+                              expected_turn_no=claim.turn.tts_turn_no)

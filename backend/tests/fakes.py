@@ -7,10 +7,10 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from app import db
-from app.clients.llm import LLMResult
-from app.clients.storage import ObjectExists, SignedUpload, StorageUnavailable
-from app.core.errors import AppError
 from app.schemas.persona import PersonaPatch
+from tests.fake_clients import FakeLLM as FakeLLM, FakeSTT as FakeSTT, FakeStorage as FakeStorage
+from tests.fake_clients import FakeTTS as FakeTTS, busy_error as busy_error
+from tests.fake_records import FakeRecordQueries
 
 STAGE_FIELDS = {
     "stt": ("question_status", "stt_attempt", "stt_started_at", "stt_ms"),
@@ -31,7 +31,7 @@ def new_id() -> str:
     return str(UUID(int=uuid4().int))
 
 
-class FakeUserDB:
+class FakeUserDB(FakeRecordQueries):
     def __init__(self) -> None:
         self.personas: dict[str, dict] = {}
         self.sessions: dict[str, dict] = {}
@@ -51,7 +51,7 @@ class FakeUserDB:
             raise db.ConflictError(code="23505")
         now = _iso(_now())
         row = {"id": pid, "user_id": "u-secret", "name": name, "status": "active", "data_revision": 0,
-               "display_name": None, "provider_address": None, "created_at": now, "updated_at": now}
+               "source_stamp": new_id(), "display_name": None, "provider_address": None, "created_at": now, "updated_at": now}
         self.personas[pid] = row
         return dict(row)
 
@@ -60,6 +60,9 @@ class FakeUserDB:
         if row is None:
             raise db.NotFoundError(code="P0002")
         return dict(row)
+
+    async def get_current_style_profile(self, persona_id: UUID | str) -> None:
+        await self.get_persona(persona_id)
 
     async def list_personas(self, *, limit=50, offset=0):
         rows = sorted(self.personas.values(), key=lambda r: r["created_at"], reverse=True)
@@ -119,13 +122,16 @@ class FakeUserDB:
                "stt_attempt": 0, "llm_attempt": 0, "tts_attempt": 0,
                "stt_started_at": None, "llm_started_at": None, "tts_started_at": None,
                "stt_ms": None, "llm_ms": None, "tts_ms": None, "total_ms": None,
-               "finish_reason": None, "llm_request_id": None, "created_at": _iso(_now())}
+               "finish_reason": None, "llm_request_id": None, "persona_bound_attempt": None, "created_at": _iso(_now())}
         self.turns[tid] = row
         return self._public(row)
 
-    async def start_chat_stage(self, turn_id, stage, *, model_name=None, with_audio=False, request_id=None):
+    async def start_chat_stage(self, turn_id, stage, *, model_name=None, with_audio=False, request_id=None,
+                               expected_turn_no=None, min_attempt=None):
         self.calls.append(("start", stage))
         row = self._turn(turn_id)
+        if expected_turn_no is not None and (row["turn_no"] != expected_turn_no or row[f"{stage}_attempt"] < min_attempt):
+            raise db.ConflictError(code="55000")
         if request_id is not None:
             if stage != "llm":
                 raise db.ValidationError()
@@ -158,9 +164,11 @@ class FakeUserDB:
         return self._public(row)
 
     async def finish_chat_stage(self, turn_id, stage, *, attempt, ok, text=None, elapsed_ms=None, error_code=None,
-                                total_ms=None, finish_reason=None, request_id=None):
+                                total_ms=None, finish_reason=None, request_id=None, expected_turn_no=None):
         self.calls.append(("finish", stage, ok))
         row = self._turn(turn_id)
+        if expected_turn_no is not None and row["turn_no"] != expected_turn_no:
+            raise db.ConflictError(code="55000")
         if finish_reason is not None and (stage != "llm" or not ok or finish_reason not in ("stop", "length")):
             raise db.ValidationError()
         if request_id is not None and stage != "llm":
@@ -189,9 +197,11 @@ class FakeUserDB:
                 row["finish_reason"] = finish_reason
         return self._public(row)
 
-    async def record_turn_total_ms(self, turn_id, stage, *, attempt, total_ms):
+    async def record_turn_total_ms(self, turn_id, stage, *, attempt, total_ms, expected_turn_no=None):
         self.calls.append(("total", stage))
         row = self._turn(turn_id)
+        if expected_turn_no is not None and row["turn_no"] != expected_turn_no:
+            raise db.ConflictError(code="55000")
         status_key, attempt_key, _, _ = STAGE_FIELDS[stage]
         pending = "pending" in (row["question_status"], row["answer_status"], row["tts_status"])
         stale = (
@@ -228,7 +238,7 @@ class FakeUserDB:
         self.rows_read += len(result)
         return result
 
-    async def get_recent_history(self, session_id, *, limit=20, before_turn_id=None):
+    async def get_recent_history(self, session_id, *, limit=20, before_turn_id=None, expected_turn_no=None):
         """DB 모듈과 같은 규칙: 끝난 쌍만, 현재 턴보다 앞선 것만, 최근 limit개를 오래된 순으로."""
         if str(session_id) not in self.sessions:
             raise db.NotFoundError(code="P0002")
@@ -236,75 +246,13 @@ class FakeUserDB:
                 and r["question_status"] == "done" and r["answer_status"] == "done"]
         if before_turn_id is not None:
             current = self._turn(before_turn_id)
+            if expected_turn_no is not None and current["turn_no"] != expected_turn_no:
+                raise db.DatabaseError(code="invalid_response")
             rows = [r for r in rows if r["turn_no"] < current["turn_no"]]
         rows = sorted(rows, key=lambda r: r["turn_no"], reverse=True)[:limit]
         self.list_turns_calls += 1
         self.rows_read += len(rows)
         return [{"user": r["question"], "assistant": r["answer"]} for r in reversed(rows)]
-
-    # --- 기록 (infra redesign.sql의 records 규칙을 흉내) ---
-    async def reserve_record(self, persona_id, *, kind, original_name, mime_type, size_bytes, consent_at,
-                             consent_version, record_id=None, target_speaker=None, provider_speaker=None):
-        await self.get_persona(persona_id)
-        rid = str(record_id or uuid4())
-        if rid in self.records:
-            raise db.ConflictError(code="23505")
-        now = _iso(_now())
-        row = {"id": rid, "user_id": "u-secret", "persona_id": str(persona_id), "kind": kind,
-               "original_name": original_name, "mime_type": mime_type, "size_bytes": size_bytes,
-               "object_path": f"u-secret/{rid}/original", "consent_at": consent_at.isoformat(),
-               "consent_version": consent_version, "consent_scopes": ["personalization"], "status": "uploading",
-               "error_code": None, "target_speaker": target_speaker, "provider_speaker": provider_speaker,
-               "created_at": now, "updated_at": now}
-        self.records[rid] = row
-        return dict(row)
-
-    async def get_record(self, record_id):
-        row = self.records.get(str(record_id))
-        if row is None or row["status"] == "deleting":  # 삭제 중인 기록은 RLS가 숨긴다
-            raise db.NotFoundError(code="P0002")
-        return dict(row)
-
-    async def list_records(self, *, persona_id=None, limit=50, offset=0):
-        rows = [r for r in self.records.values()
-                if r["status"] != "deleting" and (persona_id is None or r["persona_id"] == str(persona_id))]
-        rows.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
-        return [dict(r) for r in rows[offset:offset + limit]]
-
-    def _touch(self, row: dict) -> None:
-        """수정 시각 트리거를 흉내 낸다. 값은 항상 이전보다 커진다."""
-        now = _now()
-        previous = datetime.fromisoformat(row["updated_at"])
-        row["updated_at"] = _iso(max(now, previous + timedelta(microseconds=1)))
-
-    async def update_record_status(self, record_id, *, expected_status, status, error_code=None):
-        row = self.records.get(str(record_id))
-        if row is None:
-            raise db.NotFoundError(code="P0002")
-        if row["status"] != expected_status:
-            raise db.ConflictError()
-        row.update(status=status, error_code=error_code if status == "failed" else None)
-        self._touch(row)
-        return dict(row)
-
-    async def update_record_upload(self, record_id, *, expected_updated_at, status, speakers, error_code=None):
-        """infra record_metadata.sql의 `update_record_upload`(#124) 규칙을 흉내 낸다."""
-        self.upload_updates.append({"status": status, "speakers": dict(speakers), "error_code": error_code})
-        row = self.records.get(str(record_id))
-        if row is None or row["status"] == "deleting":
-            raise db.NotFoundError(code="P0002")
-        if row["status"] != "uploading" or datetime.fromisoformat(row["updated_at"]) != expected_updated_at:
-            raise db.ConflictError(code="55000")
-        target, provider = row["target_speaker"], row["provider_speaker"]
-        if "target_speaker" in speakers:
-            target = speakers["target_speaker"]
-        if "provider_speaker" in speakers:
-            provider = speakers["provider_speaker"]
-        if (provider is not None and (target is None or target == provider))                 or (row["kind"] == "audio" and (target is not None or provider is not None)):
-            raise db.ValidationError(code="22023")
-        row.update(target_speaker=target, provider_speaker=provider, status=status, error_code=error_code)
-        self._touch(row)
-        return dict(row)
 
     def _turn(self, turn_id) -> dict:
         row = self.turns.get(str(turn_id))
@@ -335,100 +283,9 @@ class FakeUserDB:
 
     def add_session(self) -> str:
         persona_id = str(uuid4())
-        self.personas[persona_id] = {"id": persona_id, "name": "엄마", "status": "active"}
+        self.personas[persona_id] = {"id": persona_id, "name": "엄마", "status": "active",
+                                     "data_revision": 0, "source_stamp": new_id(),
+                                     "display_name": None, "provider_address": None}
         session_id = str(uuid4())
         self.sessions[session_id] = {"id": session_id, "persona_id": persona_id}
         return session_id
-
-
-class FakeLLM:
-    """차례대로 준비한 결과(LLMResult 또는 예외)를 돌려준다."""
-
-    name = "test-model"
-
-    def __init__(self, *outcomes) -> None:
-        self.outcomes = list(outcomes) or [LLMResult("안녕, 반갑다.", "stop")]
-        self.calls: list[dict] = []
-
-    async def generate(self, message, history, persona_id, *, request_id=None):
-        self.calls.append({"message": message, "history": list(history), "persona_id": persona_id,
-                           "request_id": request_id})
-        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-
-class FakeSTT:
-    """차례대로 준비한 전사문(str) 또는 예외를 돌려준다."""
-
-    def __init__(self, *outcomes) -> None:
-        self.outcomes = list(outcomes) or ["오늘 날씨 어때?"]
-        self.calls: list[dict] = []
-
-    async def transcribe(self, audio, filename, content_type):
-        self.calls.append({"size": len(audio), "filename": filename, "content_type": content_type})
-        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-
-class FakeTTS:
-    """차례대로 준비한 (바이트, 형식) 또는 예외를 돌려준다."""
-
-    def __init__(self, *outcomes) -> None:
-        self.outcomes = list(outcomes) or [(b"RIFFfake", "wav")]
-        self.calls: list[str] = []
-
-    async def synthesize(self, text):
-        self.calls.append(text)
-        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-
-def busy_error() -> AppError:
-    return AppError(429, "AI_BUSY", "지금 다른 요청을 처리하고 있어요. 잠시 후 다시 시도해 주세요.",
-                    retryable=True, stage="llm", db_error_code="llm_busy")
-
-
-class FakeStorage:
-    """메모리 Storage. `files`에 올린 것처럼 바이트를 넣어 두고 존재·크기·읽기를 흉내 낸다."""
-
-    def __init__(self) -> None:
-        self.files: dict[str, bytes] = {}
-        self.upload_calls: list[tuple[str, str]] = []  # (object_path, mime_type)
-        self.down = False  # True이면 모든 호출이 연결 실패
-        self.short_reads: dict[str, int] = {}  # 경로 -> 읽기가 이 길이에서 끊긴 것처럼 짧게 돌려준다(Storage 응답 절단)
-
-    def _check(self) -> None:
-        if self.down:
-            raise StorageUnavailable()
-
-    async def create_upload(self, object_path, *, mime_type):
-        self._check()
-        if object_path in self.files:  # Storage는 이미 있는 객체의 서명 주소 발급을 400 KeyAlreadyExists로 거절한다(#120 실측)
-            raise ObjectExists()
-        self.upload_calls.append((object_path, mime_type))
-        return SignedUpload(url=f"https://storage.test/sign/{object_path}?token=t{len(self.upload_calls)}",
-                            headers={"Content-Type": mime_type},
-                            expires_at=_now() + timedelta(hours=2))
-
-    async def object_size(self, object_path):
-        self._check()
-        data = self.files.get(object_path)
-        return None if data is None else len(data)
-
-    async def read_object(self, object_path, *, max_bytes):
-        self._check()
-        data = self.files[object_path]
-        if len(data) > max_bytes:
-            raise StorageUnavailable()
-        return data[: self.short_reads[object_path]] if object_path in self.short_reads else data
-
-    async def read_head(self, object_path, *, size):
-        self._check()
-        head = self.files[object_path][:size]
-        return head[: self.short_reads[object_path]] if object_path in self.short_reads else head
