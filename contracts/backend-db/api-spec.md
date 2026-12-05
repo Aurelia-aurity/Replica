@@ -227,26 +227,64 @@ SQL 함수(`create_chat_turn`, `start_chat_stage`, `finish_chat_stage`, `record_
 | 결과 저장 | 해당 단계가 `pending`이고 **현재 시도 번호와 같을 때만**. 아니면 늦은 결과로 거부 |
 | 턴 중복 | 같은 `turn_id`·같은 입력은 재사용, 같은 `turn_id`에 다른 입력은 `ConflictError`, 다른 사용자의 대화방은 `NotFoundError` |
 
+#### #137 STT·LLM 보호 인터페이스 (미배포)
+
+| Python 추가 인자 | RPC와 인자 (선언 순서) |
+|---|---|
+| `start_chat_stage`: `expected_turn_no: int \| None = None`, `min_attempt: int \| None = None` | `start_chat_input_guarded(p_user_id uuid, p_turn_id uuid, p_expected_turn_no bigint, p_stage text, p_min_attempt integer, p_model_name text, p_with_audio boolean, p_request_id uuid)` — `stt`/`llm`; LLM은 `request_id` 필수 |
+| `finish_chat_stage`: `expected_turn_no: int \| None = None` | `finish_chat_stt_guarded(p_user_id uuid, p_turn_id uuid, p_expected_turn_no bigint, p_attempt integer, p_ok boolean, p_text text, p_ms integer, p_error_code text)` — STT 성공·실패 |
+| `record_turn_total_ms`: `expected_turn_no: int \| None = None` | `record_chat_llm_total_guarded(p_user_id uuid, p_turn_id uuid, p_expected_turn_no bigint, p_attempt integer, p_total_ms integer)` — 텍스트 LLM |
+| `get_recent_history`: `expected_turn_no: int \| None = None` | 기존 조회. `before_turn_id`의 행이 기대 순번과 다르면 이력 본조회 전에 거절 |
+
+| 항목 | 규칙 |
+|---|---|
+| 반환·권한 | 쓰기 RPC 세 개 모두 `chat_turns`, `service_role` 전용 |
+| 시작·완료 | 잠금 아래 `turn_no` 확인. 시작은 현재 시도 `>= min_attempt`, STT 완료·텍스트 시간은 정확한 시도. LLM 완료·복구는 기존 요청 ID·시도 대조 유지 |
+| 배포 순서 (제안) | 기존 선행 정의 → `20261205105400_tts_turn_incarnation.sql` → `20261205123000_input_turn_incarnation.sql` → RPC 서명·권한·캐시 확인 → 새 백엔드 |
+| 호환 한계 | 기존 서명 유지. 새 경로는 RPC 오류나 미등록 시 기존 쓰기로 돌아가지 않음. 구 백엔드 요청이 남아 있으면 전체 보호를 보장하지 않음 |
+| 만료·TTS | 사용자 전체 만료 및 기존 TTS 전용 RPC 유지 |
+
 #### 텍스트 턴의 호출 순서
 
 ```
 create_chat_turn(session_id, turn_id, input_mode="text", question=…)
-→ start_chat_stage(turn_id, "llm", model_name=…, request_id=…)   # 실행권 확보에 성공한 경우에만 AI 호출. request_id는 AI 호출 전에 DB에 먼저 기록
-→ get_recent_history(session_id, before_turn_id=turn_id)         # AI에 보낼 최근 완결 20쌍
+→ get_recent_history(session_id, before_turn_id=turn_id, expected_turn_no=최초 순번)
+→ start_chat_stage(turn_id, "llm", model_name=…, request_id=…, expected_turn_no=최초 순번, min_attempt=조회한 LLM 시도)
 → (AI 호출, 같은 request_id)
 → finish_chat_stage(turn_id, "llm", attempt=claimed["llm_attempt"], ok=True, text=…, elapsed_ms=…, finish_reason=…, request_id=…)
    # AI가 실패하면 ok=False, error_code=…로, 같은 request_id를 넣어 마무리
-→ record_turn_total_ms(turn_id, "llm", attempt, total_ms)
+→ record_turn_total_ms(turn_id, "llm", attempt=받은 시도, total_ms=…, expected_turn_no=최초 순번)
 ```
+
+#### #137 TTS 쓰기 계약 (로컬 제안, 미배포)
+
+| 백엔드 호출 (`stage="tts"`) | 전용 RPC | 잠금 아래 검사 |
+|---|---|---|
+| `start_chat_stage(..., expected_turn_no, min_attempt)` | `start_chat_tts_guarded(uuid, uuid, bigint, integer)` | 소유자·활성 페르소나·`turn_no` 일치, 현재 번호 `>= min_attempt`, 답변 완료, TTS 시작 가능 상태 |
+| `finish_chat_stage(..., expected_turn_no, attempt, ok, elapsed_ms, error_code)` | `finish_chat_tts_guarded(uuid, uuid, bigint, integer, boolean, integer, text)` | 같은 행·정확한 `attempt`·`pending`; 성공 `ready`, 실패 `failed` |
+| `record_turn_total_ms(..., expected_turn_no, attempt, total_ms)` | `record_chat_tts_total_guarded(uuid, uuid, bigint, integer, integer)` | 같은 행·정확한 최종 시도, 완료 상태, 기존 값과 같은 시간만 재기록 허용 |
+
+| 적용 항목 | 로컬 제안 |
+|---|---|
+| 공통 인자·반환 | `p_user_id`, `p_turn_id`, `p_expected_turn_no`; 반환 `chat_turns` |
+| 생성 건 불일치 | `55000` → `ConflictError`; 보호 없는 호출로 재시도하지 않음 |
+| 실행 권한 | `service_role`만; 기존 RPC 권한·서명은 유지 |
+| 배포 순서 | 별도 승인 후 선행 SQL 확인 → `20261205105400_tts_turn_incarnation.sql` 적용 → PostgREST 캐시·서명·권한 확인 → 새 백엔드 적용 |
+| 혼용·되돌림 | 구 백엔드는 기존 RPC를 계속 사용하므로 혼용 및 구 버전 복귀 중에는 전체 쓰기 보호를 보장하지 않음. 보호 적용 전 구 인스턴스와 진행 요청을 정리 |
+| 새 RPC 미배포 | 새 백엔드에서 새 TTS 실행권을 얻지 못함. 기존 RPC 대체 호출 없음 |
 
 #### 음성 턴의 호출 순서
 
 ```
 create_chat_turn(session_id, turn_id, input_mode="voice", audio_sha256=…)
-→ start_chat_stage(turn_id, "stt") → (STT) → finish_chat_stage(turn_id, "stt", attempt, ok, text=전사문, elapsed_ms)
-→ start_chat_stage(turn_id, "llm", model_name=…, with_audio=True, request_id=…) → get_recent_history(…) → (AI 호출, 같은 request_id) → finish_chat_stage(…, "llm", …, request_id=…)
-→ start_chat_stage(turn_id, "tts") → (TTS) → finish_chat_stage(…, "tts", …)    # 실패해도 답변 텍스트 유지
-→ record_turn_total_ms(turn_id, 마지막으로 실행한 단계, attempt, total_ms)
+→ start_chat_stage(turn_id, "stt", expected_turn_no=최초 순번, min_attempt=조회한 STT 시도)
+→ (STT) → finish_chat_stage(turn_id, "stt", attempt=받은 시도, ok=…, expected_turn_no=최초 순번, …)
+→ get_recent_history(session_id, before_turn_id=turn_id, expected_turn_no=최초 순번)
+→ start_chat_stage(turn_id, "llm", model_name=…, with_audio=True, request_id=…, expected_turn_no=최초 순번, min_attempt=조회한 LLM 시도)
+→ (AI 호출, 같은 request_id) → finish_chat_stage(…, "llm", …, request_id=…)
+→ start_chat_stage(turn_id, "tts", expected_turn_no=조회한 번호, min_attempt=조회한 TTS 시도)
+→ (TTS) → finish_chat_stage(…, "tts", expected_turn_no=같은 번호, attempt=받은 시도, …)
+→ record_turn_total_ms(turn_id, "tts", expected_turn_no=같은 번호, attempt=받은 시도, total_ms=…)
 ```
 
 #### 기록 상태 전이 (`update_record_status`)

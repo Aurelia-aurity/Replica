@@ -391,7 +391,7 @@ STT 또는 LLM 단계가 실패하면 200이 아니라 오류로 응답하고, �
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | baseline · #7, UC-02 ("원하면 음성 재생") |
-| 내부 호출 | 새 단계 실행(`tts_status`가 없거나 `failed`): DB `start_chat_stage(turn_id, 'tts')` → TTS → `finish_chat_stage('tts')` → `record_turn_total_ms`. 재합성(`tts_status = ready`): DB 호출 없이 TTS만 호출하며 상태·시도 번호·시간 기록을 바꾸지 않음 |
+| 내부 호출 (#137 로컬 제안) | 새 단계 실행(`tts_status`가 없거나 `failed`): `start_chat_tts_guarded` → TTS → `finish_chat_tts_guarded` → `record_chat_tts_total_guarded`. 재합성(`tts_status = ready`): 저장 답변을 합성하고 같은 턴인지 다시 조회하며, 상태·시도 번호·시간을 쓰지 않음 |
 
 텍스트 대화의 "음성 재생"과, 음성 대화에서 TTS만 실패한 뒤의 재시도에 씁니다. 합성 중인 턴, 답변이 아직 없는 턴에 요청하면 409를 돌려줍니다. 합성이 실패하면 200이 아니라 502 `TTS_FAILED`를 돌려주고, 답변 텍스트는 그대로 남습니다.
 
