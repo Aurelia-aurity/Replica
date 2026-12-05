@@ -251,7 +251,7 @@ class UserDatabase:
         return await self._select("personas", **_page(limit, offset), order="created_at.desc,id.desc")
 
     async def update_persona_addresses(
-        self, persona_id: Identifier, fields: PersonaPatch | Mapping[str, str | None],
+        self, persona_id: Identifier, *, fields: PersonaPatch | Mapping[str, str | None],
     ) -> Row:
         """대화 상대 호칭만 수정하고 생략된 필드는 보존한다."""
         pid = _id(persona_id)
@@ -586,10 +586,6 @@ class UserDatabase:
 
     async def list_deletion_jobs(self, *, limit: int = 50, offset: int = 0) -> list[Row]:
         return await self._select("deletion_jobs", **_page(limit, offset), order="created_at.desc,id.desc")
-
-    async def update_persona_addresses(self, persona_id: Identifier, *, fields: Mapping[str, str | None]) -> Row:
-        return self._owned_one(await self._rpc("update_persona_addresses", p_persona_id=_id(persona_id),
-            p_fields=_json_argument(fields, dict)))
 
     async def confirm_record_text_v2(self, text_version_id: Identifier, *, source_format: str,
                                      units: Sequence[Mapping[str, Any]], speakers: Mapping[str, str | None]) -> Row:
