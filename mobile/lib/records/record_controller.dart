@@ -51,7 +51,7 @@ class RecordController extends ChangeNotifier {
   void _deletionChanged() {
     if (_disposed) return;
     for (final controller in deletions.values) {
-      if (controller.job == null) continue;
+      if (controller.job == null && !controller.complete) continue;
       if (controller.account && controller.complete) {
         clearLocalData();
         // An open sheet reports completion when the user closes it.
@@ -91,6 +91,7 @@ class RecordController extends ChangeNotifier {
     try {
       final jobs = await service.deletionJobs();
       if (_disposed) return;
+      final types = {for (final job in jobs) job.id: job.targetType};
       for (final job in jobs.where(
         (j) => j.targetType == 'record' || j.targetType == 'account',
       )) {
@@ -100,6 +101,8 @@ class RecordController extends ChangeNotifier {
         );
         if (!controller.busy) {
           controller.job = job;
+          // A job taken over by a `persona` or `account` job shows which.
+          controller.parentType = types[job.parentJobId];
           // An open sheet must show the newer state it now holds.
           if (controller.presented) controller.changed();
         }
@@ -630,6 +633,9 @@ class RecordController extends ChangeNotifier {
       }
       if (error.code == 'RECORD_DELETING') {
         return '이 기록은 삭제되고 있어요. 새 파일로 다시 올려 주세요.';
+      }
+      if (error.code == accountDeletingCode) {
+        return '계정 삭제가 진행 중이라 새 기록을 올릴 수 없어요.';
       }
       if (error.code == 'RECORD_FAILED') {
         return '서버에서 이 기록을 처리하지 못했어요. 기록 목록에서 상태를 확인하거나 새 파일로 다시 올려 주세요.';
