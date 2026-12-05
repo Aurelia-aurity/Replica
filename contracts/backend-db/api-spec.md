@@ -46,7 +46,7 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | `create_persona` | `name: str`, `*`, `persona_id: UUID \| None = None` | `Row` | 대화 상대 생성 |
 | `get_persona` | `persona_id: UUID` | `Row` | `active` 상태만 조회 |
 | `list_personas` | `*`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
-| `update_persona_addresses` | `persona_id: UUID \| str`, `fields: PersonaPatch \| Mapping[str, str \| None]` | `Row` | 본인 소유의 `active` 대화 상대 호칭 수정. 생략된 키와 `data_revision`은 보존 |
+| `update_persona_addresses` | `persona_id: UUID \| str`, `*`, `fields: PersonaPatch \| Mapping[str, str \| None]` | `Row` | 본인 소유의 `active` 대화 상대 호칭 수정. 생략된 키와 `data_revision`은 보존 |
 | `create_session` | `persona_id: UUID`, `*`, `ai_notice_ack_at: datetime`, `title: str \| None = None`, `session_id: UUID \| None = None` | `Row` | 같은 사용자의 `active` 대화 상대에만 생성하며, 대화 상대가 없거나 남의 것이면 `NotFoundError`. `ai_notice_ack_at`은 시간대를 포함해야 하고 **현재 시각보다 미래이면 `ValidationError`**. `title` 최대 200자 |
 | `get_session` | `session_id: UUID` | `Row` |  |
 | `list_sessions` | `*`, `persona_id: UUID \| None = None`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
@@ -495,7 +495,6 @@ DB 모듈이 어떤 조건에서 어떤 예외를 던지는지 코드 기준으�
 
 | 함수 | 인자 | 반환 | 동작 |
 |---|---|---|---|
-| `update_persona_addresses` | `persona_id: Identifier`, `*`, `fields: Mapping[str, str \| None]` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
 | `confirm_record_text_v2` | `text_version_id: Identifier`, `*`, `source_format: str`, `units: Sequence[Mapping[str, Any]]`, `speakers: Mapping[str, str \| None]` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
 | `capture_personalization_snapshot` | `persona_id: Identifier`, `*`, `snapshot_id: Identifier`, `masking_policy_version: str` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
 | `advance_personalization_source` | `persona_id: Identifier`, `*`, `expected_stamp: Identifier` | `str` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |

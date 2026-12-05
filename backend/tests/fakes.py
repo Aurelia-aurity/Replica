@@ -3,6 +3,7 @@
 턴 규칙은 infra의 SQL 함수(create_chat_turn, start_chat_stage, finish_chat_stage, expire_chat_stages)를 따른다.
 """
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -68,11 +69,11 @@ class FakeUserDB(FakeRecordQueries):
         rows = sorted(self.personas.values(), key=lambda r: r["created_at"], reverse=True)
         return [dict(r) for r in rows[offset:offset + limit]]
 
-    async def update_persona_addresses(self, persona_id: UUID, fields: PersonaPatch):
+    async def update_persona_addresses(self, persona_id: UUID | str, *, fields: PersonaPatch | Mapping[str, str | None]) -> db.Row:
         row = self.personas.get(str(persona_id))
         if row is None or row["user_id"] != "u-secret" or row["status"] != "active":
             raise db.NotFoundError(code="P0002")
-        row.update(fields.model_dump(exclude_unset=True), updated_at=_iso(_now()))
+        row.update(PersonaPatch.model_validate(fields).model_dump(exclude_unset=True), updated_at=_iso(_now()))
         return dict(row)
 
     async def create_session(self, persona_id, *, ai_notice_ack_at, title=None, session_id=None):
