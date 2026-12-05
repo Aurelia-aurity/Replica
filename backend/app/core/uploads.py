@@ -47,13 +47,7 @@ def _unsupported(message: str) -> AppError:
 async def read_audio(file: UploadFile) -> bytes:
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise AppError(
-            415,
-            "UNSUPPORTED_AUDIO_FORMAT",
-            f"지원하지 않는 음성 형식입니다({ext or '확장자 없음'}). 지원 형식: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
-            retryable=False,
-            field="file",
-        )
+        raise _unsupported(f"지원하지 않는 음성 형식입니다. 지원 형식: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
 
     limit_mb = get_settings().max_upload_mb
     if not _mime_allowed(file.content_type):

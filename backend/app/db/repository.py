@@ -17,7 +17,7 @@ from app.schemas.persona import PersonaPatch
 
 from .errors import (
     AuthenticationError, ConflictError, DatabaseError, DatabaseUnavailableError,
-    NotFoundError, PermissionDeniedError, ValidationError,
+    EmptyWriteResult, NotFoundError, PermissionDeniedError, ValidationError,
 )
 from .transport import Settings, Transport, UrllibTransport
 
@@ -47,6 +47,13 @@ def _integer(value: int, *, minimum: int = 0, maximum: int = 2**31 - 1) -> int:
     if type(value) is not int or not minimum <= value <= maximum:
         raise ValidationError()
     return value
+
+
+def _history_turn_no(row: Row) -> int:
+    number = row.get("turn_no")
+    if type(number) is not int or not 0 < number < 2**63:
+        raise DatabaseError(code="invalid_response")
+    return number
 
 
 def _time(value: datetime, *, not_future: bool = False) -> str:
@@ -296,22 +303,42 @@ class UserDatabase:
         return await self._select("chat_turns", **filters)
 
     async def get_recent_history(self, session_id: Identifier, *, limit: int = 20,
-                                 before_turn_id: Identifier | None = None) -> list[Row]:
+                                 before_turn_id: Identifier | None = None, expected_turn_no: int | None = None) -> list[Row]:
         """Latest complete pairs in chronological order; exclude the current/future turns."""
         sid = _id(session_id)
         _integer(limit, minimum=1, maximum=20)
         await self.get_session(sid)
         filters = {"session_id": "eq." + sid, "question_status": "eq.done", "answer_status": "eq.done",
                    "order": "turn_no.desc", "limit": str(limit)}
-        if before_turn_id is not None:
-            current = await self.get_turn(before_turn_id)
+        anchor_id = None if before_turn_id is None else _id(before_turn_id)
+        if expected_turn_no is not None:
+            if anchor_id is None:
+                raise ValidationError()
+            _integer(expected_turn_no, minimum=1, maximum=2**63 - 1)
+        upper = 2**63
+        if anchor_id is not None:
+            current = await self.get_turn(anchor_id)
+            if current.get("id") != anchor_id:
+                raise DatabaseError(code="invalid_response")
             if current.get("session_id") != sid:
                 raise NotFoundError()
-            filters["turn_no"] = "lt." + str(_integer(current["turn_no"], minimum=1, maximum=2**63 - 1))
+            upper = _history_turn_no(current)
+            if expected_turn_no is not None and upper != expected_turn_no:
+                raise DatabaseError(code="invalid_response")
+            filters["turn_no"] = "lt." + str(upper)
         rows = await self._select("chat_turns", **filters)
+        if len(rows) > limit:
+            raise DatabaseError(code="invalid_response")
         pairs = []
-        for row in reversed(rows):
+        for row in rows:
+            number = _history_turn_no(row)
+            if (row.get("session_id") != sid or row.get("question_status") != "done"
+                    or row.get("answer_status") != "done" or number >= upper
+                    or (anchor_id is not None and row.get("id") == anchor_id)):
+                raise DatabaseError(code="invalid_response")
+            upper = number
             pairs.append({"user": _text(row.get("question")), "assistant": _text(row.get("answer"))})
+        pairs.reverse()
         return pairs
 
     async def create_chat_turn(self, session_id: Identifier, turn_id: Identifier, *,
@@ -333,7 +360,8 @@ class UserDatabase:
 
     async def start_chat_stage(self, turn_id: Identifier, stage: Stage, *,
                                model_name: str | None = None, with_audio: bool = False,
-                               request_id: Identifier | None = None) -> Row:
+                               request_id: Identifier | None = None, expected_turn_no: int | None = None,
+                               min_attempt: int | None = None) -> Row:
         identifier = _id(turn_id)
         if stage not in ("stt", "llm", "tts") or type(with_audio) is not bool:
             raise ValidationError()
@@ -341,6 +369,21 @@ class UserDatabase:
             _text(model_name)
         elif model_name is not None:
             raise ValidationError()
+        if expected_turn_no is not None or min_attempt is not None:
+            if expected_turn_no is None or min_attempt is None:
+                raise ValidationError()
+            guard = {"p_expected_turn_no": _integer(expected_turn_no, minimum=1, maximum=2**63 - 1),
+                     "p_min_attempt": _integer(min_attempt)}
+            if stage == "tts":
+                if request_id is not None or with_audio:
+                    raise ValidationError()
+                return self._owned_one(await self._rpc("start_chat_tts_guarded", p_turn_id=identifier, **guard),
+                                       empty_error=EmptyWriteResult)
+            if stage == "stt" and (request_id is not None or with_audio) or stage == "llm" and request_id is None:
+                raise ValidationError()
+            return self._owned_one(await self._rpc("start_chat_input_guarded", p_turn_id=identifier, p_stage=stage,
+                p_model_name=model_name, p_with_audio=with_audio,
+                p_request_id=None if request_id is None else _id(request_id), **guard), empty_error=EmptyWriteResult)
         extra = {}
         if request_id is not None:
             if stage != "llm":
@@ -348,13 +391,15 @@ class UserDatabase:
             extra["p_request_id"] = _id(request_id)
         await self.get_turn(identifier)
         return self._owned_one(await self._rpc("start_chat_stage_v2" if extra else "start_chat_stage",
-            p_turn_id=identifier, p_stage=stage, p_model_name=model_name, p_with_audio=with_audio, **extra))
+            p_turn_id=identifier, p_stage=stage, p_model_name=model_name, p_with_audio=with_audio, **extra),
+            empty_error=EmptyWriteResult)
 
     async def finish_chat_stage(self, turn_id: Identifier, stage: Stage, *, attempt: int,
                                 ok: bool, text: str | None = None, elapsed_ms: int | None = None,
                                 error_code: str | None = None, total_ms: int | None = None,
                                 finish_reason: Literal["stop", "length"] | None = None,
-                                request_id: Identifier | None = None) -> Row:
+                                request_id: Identifier | None = None,
+                                expected_turn_no: int | None = None) -> Row:
         identifier = _id(turn_id)
         _integer(attempt, minimum=1)
         if stage not in ("stt", "llm", "tts") or type(ok) is not bool:
@@ -371,6 +416,13 @@ class UserDatabase:
             raise ValidationError()
         if request_id is not None and stage != "llm":
             raise ValidationError()
+        if expected_turn_no is not None:
+            if stage not in ("stt", "tts") or total_ms is not None or (stage == "tts" and text is not None):
+                raise ValidationError()
+            extra_text = {"p_text": text} if stage == "stt" else {}
+            return self._owned_one(await self._rpc(f"finish_chat_{stage}_guarded", p_turn_id=identifier,
+                p_expected_turn_no=_integer(expected_turn_no, minimum=1, maximum=2**63 - 1),
+                p_attempt=attempt, p_ok=ok, p_ms=elapsed_ms, p_error_code=error_code, **extra_text), empty_error=EmptyWriteResult)
         extra = {}
         if total_ms is not None or finish_reason is not None or request_id is not None:
             extra = {"p_total_ms": total_ms, "p_finish_reason": finish_reason,
@@ -382,14 +434,21 @@ class UserDatabase:
             raise ConflictError(code="55000")
         return self._owned_one(await self._rpc("finish_chat_stage_v2" if extra else "finish_chat_stage",
             p_turn_id=identifier, p_stage=stage, p_attempt=attempt, p_ok=ok, p_text=text,
-            p_ms=elapsed_ms, p_error_code=error_code, **extra))
+            p_ms=elapsed_ms, p_error_code=error_code, **extra), empty_error=EmptyWriteResult)
 
-    async def record_turn_total_ms(self, turn_id: Identifier, stage: Stage, *, attempt: int, total_ms: int) -> Row:
+    async def record_turn_total_ms(self, turn_id: Identifier, stage: Stage, *, attempt: int, total_ms: int,
+                                   expected_turn_no: int | None = None) -> Row:
         """CAS write for a finished latest stage; stale retries cannot overwrite timing."""
         if stage not in ("stt", "llm", "tts"):
             raise ValidationError()
+        if expected_turn_no is not None:
+            if stage not in ("llm", "tts"):
+                raise ValidationError()
+            return self._owned_one(await self._rpc(f"record_chat_{stage}_total_guarded", p_turn_id=_id(turn_id),
+                p_expected_turn_no=_integer(expected_turn_no, minimum=1, maximum=2**63 - 1),
+                p_attempt=_integer(attempt, minimum=1), p_total_ms=_integer(total_ms)), empty_error=EmptyWriteResult)
         return self._owned_one(await self._rpc("record_turn_total_ms", p_turn_id=_id(turn_id), p_stage=stage,
-            p_attempt=_integer(attempt, minimum=1), p_total_ms=_integer(total_ms)))
+            p_attempt=_integer(attempt, minimum=1), p_total_ms=_integer(total_ms)), empty_error=EmptyWriteResult)
 
     async def expire_chat_stages(self, *, started_before: datetime, tts_started_before: datetime | None = None) -> int:
         cutoff = _time(started_before, not_future=True)
@@ -689,7 +748,7 @@ class UserDatabase:
                                      snapshot_id: Identifier, build_id: Identifier, profile_id: Identifier) -> Row:
         return self._owned_one(await self._rpc("bind_persona_chat_turn", p_turn_id=_id(turn_id),
             p_request_id=_id(request_id), p_snapshot_id=_id(snapshot_id), p_build_id=_id(build_id),
-            p_profile_id=_id(profile_id)))
+            p_profile_id=_id(profile_id)), empty_error=EmptyWriteResult)
 
     async def check_persona_chat_turn(self, turn_id: Identifier, *, request_id: Identifier, attempt: int) -> bool:
         result = await self._rpc("check_persona_chat_turn", p_turn_id=_id(turn_id),
@@ -712,4 +771,5 @@ class UserDatabase:
         return self._owned_one(await self._rpc("finish_persona_chat_turn", p_turn_id=_id(turn_id),
             p_request_id=_id(request_id), p_attempt=_integer(attempt, minimum=1), p_ok=ok, p_text=text,
             p_ms=None if elapsed_ms is None else _integer(elapsed_ms), p_error_code=error_code,
-            p_total_ms=None if total_ms is None else _integer(total_ms), p_finish_reason=finish_reason))
+            p_total_ms=None if total_ms is None else _integer(total_ms), p_finish_reason=finish_reason),
+            empty_error=EmptyWriteResult)

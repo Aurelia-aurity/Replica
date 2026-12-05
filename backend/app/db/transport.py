@@ -10,6 +10,7 @@ import socket
 import re
 from pathlib import Path
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from typing import Any, Mapping, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -154,5 +155,5 @@ class UrllibTransport:
                     else:
                         raise DatabaseError(code="invalid_response", outcome_unknown=method != "GET") from None
                 return Response(response.code, payload)
-        except (URLError, OSError, socket.timeout):
+        except (URLError, OSError, socket.timeout, HTTPException):
             raise DatabaseUnavailableError(outcome_unknown=method != "GET") from None

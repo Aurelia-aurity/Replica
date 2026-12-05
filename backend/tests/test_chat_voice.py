@@ -264,13 +264,15 @@ def test_unsupported_extension_is_415(client, fake_db):
     assert res.status_code == 415
     error = res.json()["error"]
     assert error["code"] == "UNSUPPORTED_AUDIO_FORMAT" and error["retryable"] is False
-    assert error["message"].startswith("지원하지 않는 음성 형식입니다(.txt). 지원 형식: .aac, .m4a, .mp3")
+    assert error["message"].startswith("지원하지 않는 음성 형식입니다. 지원 형식: .aac, .m4a, .mp3")
+    assert ".txt" not in error["message"]
 
 
 def test_missing_extension_message(client, fake_db):
     use()
     res = send_voice(client, fake_db.add_session(), filename="recording")
-    assert res.status_code == 415 and "(확장자 없음)" in res.json()["error"]["message"]
+    assert res.status_code == 415 and res.json()["error"]["code"] == "UNSUPPORTED_AUDIO_FORMAT"
+    assert res.json()["error"]["message"].startswith("지원하지 않는 음성 형식입니다. 지원 형식:")
 
 
 def test_empty_file_is_400(client, fake_db):

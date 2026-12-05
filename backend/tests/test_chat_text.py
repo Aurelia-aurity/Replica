@@ -363,9 +363,9 @@ def test_finish_reason_is_stored_and_replayed(client, fake_db):
 
 def test_turn_without_stored_finish_reason_replays_as_stop(client, fake_db):
     use_llm(FakeLLM())
-    session_id, turn_id = fake_db.add_session(), new_id()
-    send(client, session_id, turn_id)
-    fake_db.turns[turn_id]["finish_reason"] = None  # 컬럼이 생기기 전에 만든 턴
+    fake_db.add_old_turn(session_id := fake_db.add_session(), "엄마, 오늘 뭐 했어?", "이전 답변")
+    (turn_id,) = fake_db.turns
+    fake_db.turns[turn_id]["finish_reason"] = None
 
     assert send(client, session_id, turn_id).json()["finish_reason"] == "stop"
 

@@ -12,6 +12,9 @@ from app.clients.llm import LLMClient
 from app.db import UserDatabase
 from app.schemas.chat import ChatTextRequest, ChatTextResponse, Timings
 from app.services import turn_stages as stages
+from app.services.chat_result import validate_saved_reply
+from app.services.turn_binding import TurnKey
+from app.services.turn_writes import record_total_ms
 
 
 async def handle_text_turn(user_db: UserDatabase, llm: LLMClient, req: ChatTextRequest) -> ChatTextResponse:
@@ -22,35 +25,25 @@ async def handle_text_turn(user_db: UserDatabase, llm: LLMClient, req: ChatTextR
 async def _run(user_db: UserDatabase, llm: LLMClient, req: ChatTextRequest) -> ChatTextResponse:
     started = time.perf_counter()
     turn = await user_db.create_chat_turn(req.session_id, req.turn_id, input_mode="text", question=req.message)
-    turn = await stages.refresh_if_stale(user_db, turn)
+    TurnKey(req.turn_id, req.session_id).require(turn, "llm")
+    expected = TurnKey.from_row(turn, "llm")
+    turn = await stages.refresh_if_stale(user_db, turn, expected)
 
     if turn["answer_status"] == "done":
-        return _stored_response(turn, started)
-    if stages.is_running(turn):
-        raise stages.conflict()
-
-    result = await stages.run_llm_stage(user_db, llm, turn, req.message)
-    total_ms = stages.elapsed_ms(started)
-    await stages.record_total_ms(user_db, req.turn_id, "llm", result.attempt, total_ms)
-    return ChatTextResponse(
-        turn_id=req.turn_id,
-        answer=result.text,
-        finish_reason=result.finish_reason,
-        model_name=result.model_name,
-        timings=Timings(llm_ms=result.llm_ms, total_ms=total_ms),
-    )
-
-
-def _stored_response(turn: dict, started: float) -> ChatTextResponse:
-    return ChatTextResponse(
-        turn_id=turn["id"],
-        answer=turn["answer"],
-        finish_reason=stored_finish_reason(turn),
-        model_name=turn.get("model_name") or "unknown",
-        timings=Timings(llm_ms=turn.get("llm_ms"), total_ms=stages.elapsed_ms(started)),
-    )
-
-
-def stored_finish_reason(turn: dict) -> str:
-    """저장된 finish_reason. 컬럼이 생기기 전에 만든 턴은 값이 없어 'stop'으로 본다."""
-    return turn.get("finish_reason") or "stop"
+        reply = validate_saved_reply(turn, "unknown", stages.elapsed_ms(started))
+    else:
+        if stages.is_running(turn):
+            raise stages.conflict()
+        result = await stages.run_llm_stage(user_db, llm, turn, req.message, expected=expected)
+        total_ms = stages.elapsed_ms(started)
+        await record_total_ms(user_db, req.turn_id, "llm", result.attempt, total_ms,
+                              expected_turn_no=expected.require_turn_no("llm"))
+        reply = ChatTextResponse(
+            turn_id=req.turn_id,
+            answer=result.text,
+            finish_reason=result.finish_reason,
+            model_name=result.model_name,
+            timings=Timings(llm_ms=result.llm_ms, total_ms=total_ms),
+        )
+    expected.require(await user_db.get_turn(req.turn_id), "llm")
+    return reply
