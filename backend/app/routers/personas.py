@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -6,8 +7,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from app.core.auth import get_user_db
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError, INVALID_INPUT_MESSAGE
 from app.db import UserDatabase
+from app.db.profile_queue import ProfileQueue
+from app.schemas.profile_status import AnalysisRequest, AnalysisStatus, ProfileStatus
 from app.schemas.persona import PersonaCreate, PersonaList, PersonaOut, PersonaPatch
 
 router = APIRouter(prefix="/personas", tags=["personas"])
@@ -60,3 +64,22 @@ router.add_api_route(
     "/{persona_id}", patch_persona, methods=["PATCH"], response_model=PersonaOut,
     summary="대화 상대 이름·호칭 수정", route_class_override=PersonaPatchRoute,
 )
+
+
+@router.get("/{persona_id}/style-profile", response_model=ProfileStatus)
+async def get_style_profile(persona_id: UUID, user_db: UserDatabase = Depends(get_user_db)) -> ProfileStatus:
+    return await ProfileQueue(user_db, persona_id).status()
+
+
+@router.post("/{persona_id}/style-profile/analysis", response_model=AnalysisStatus, status_code=202)
+async def request_style_analysis(
+    persona_id: UUID, response: Response, body: AnalysisRequest | None = None,
+    user_db: UserDatabase = Depends(get_user_db), settings: Settings = Depends(get_settings),
+) -> AnalysisStatus:
+    timeout = settings.profile_job_timeout_seconds
+    if timeout is None:
+        raise AppError(503, "ANALYSIS_UNAVAILABLE", "분석 작업을 접수할 수 없습니다.", retryable=False)
+    key = body.operation_id if body else None
+    created, analysis = await ProfileQueue(user_db, persona_id).request(key, datetime.now(UTC) + timedelta(seconds=timeout))
+    response.status_code = 202 if created else 200
+    return analysis

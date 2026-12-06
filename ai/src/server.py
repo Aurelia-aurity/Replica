@@ -1,6 +1,8 @@
 """Loopback inference API with explicitly enabled persona and profile nodes."""
 import json
 import logging
+import os
+from pathlib import Path
 import time
 from functools import partial
 from typing import Final
@@ -23,8 +25,9 @@ PROFILE_ROUTES: Final[dict[str, Task]] = {
 
 
 class Server(InferenceHTTPServer):
-    def __init__(self, port: int, service: Service):
+    def __init__(self, port: int, service: Service, *, profile_only: bool = False):
         self.service = service
+        self.profile_only = profile_only
         super().__init__(("127.0.0.1", port), Handler)
 
 
@@ -35,6 +38,9 @@ class Handler(InferenceHandler):
         self.timing.emit("receipt", 0)
         service = self.server.service
         profile_task = PROFILE_ROUTES.get(self.path)
+        if self.server.profile_only and profile_task is None:
+            self.send_error(404)
+            return
         if self.path not in ("/v1/baseline/generate", "/v1/persona/generate") and (
                 profile_task is None or service.profile_config is None):
             self.send_error(404)
@@ -106,7 +112,7 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--context-limit", type=int)
     parser.add_argument("--deadline-seconds", type=float)
-    parser.add_argument("--mode", choices=("baseline", "persona"), default="baseline")
+    parser.add_argument("--mode", choices=("baseline", "persona", "profile-awq"), default="baseline")
     parser.add_argument("--enable-profile-analysis", action="store_true")
     parser.add_argument("--profile-output-tokens", type=int)
     try:
@@ -120,11 +126,18 @@ def main(argv=None) -> int:
         if service_token is not None and not service_token.strip():
             LOGGER.error("REPLICA_SERVICE_TOKEN must not be empty or whitespace-only; unset it to disable service auth")
             return 1
-        settings = baseline.read_settings(args.config, "startup", args.model_path)
-        if settings["model_id"] is None:
-            raise ValueError
-        config = (ProfileConfig(settings["model_id"], args.profile_output_tokens)
-                  if args.enable_profile_analysis else None)
+        awq = args.mode == "profile-awq"
+        if awq:
+            from profile_model import MODEL, OUTPUT
+            if args.enable_profile_analysis or args.context_limit is not None:
+                raise ValueError
+            config = ProfileConfig(MODEL, OUTPUT, awq_s3c=True)
+        else:
+            settings = baseline.read_settings(args.config, "startup", args.model_path)
+            if settings["model_id"] is None:
+                raise ValueError
+            config = (ProfileConfig(settings["model_id"], args.profile_output_tokens)
+                      if args.enable_profile_analysis else None)
         service = Service(
             deadline_seconds=args.deadline_seconds, profile_config=config,
             auth=partial(allow_service, token=service_token),
@@ -134,11 +147,20 @@ def main(argv=None) -> int:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
         for handler in logging.getLogger().handlers:
             handler.addFilter(lambda record: record.name == LOGGER.name)
-        with Server(args.port, service) as server:
+        if awq:
+            from profile_awq import AwqProfileEngine
+            # vLLM spawn requires the file entry point and main-thread initialization.
+            model_path = args.model_path or os.environ.get("REPLICA_MODEL_PATH")
+            if not model_path:
+                raise ValueError
+            service.initialize(AwqProfileEngine(Path(model_path)))
+            service.ready.set()
+        with (Server(args.port, service, profile_only=True) if awq else Server(args.port, service)) as server:
             LOGGER.info("service_auth=%s", "disabled" if service_token is None else "enabled")
-            service.start_loading(
-                lambda: Inference(settings, args.context_limit),
-                persona_model_name=settings["model_id"] if args.mode == "persona" else None)
+            if not awq:
+                service.start_loading(
+                    lambda: Inference(settings, args.context_limit),
+                    persona_model_name=settings["model_id"] if args.mode == "persona" else None)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

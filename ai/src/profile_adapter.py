@@ -75,6 +75,7 @@ def render_messages(request: ProfileRequest) -> list[Message]:
 class ProfileConfig:
     model_name: str
     output_tokens: int
+    awq_s3c: bool = False
 
     def __post_init__(self) -> None:
         if (type(self.output_tokens) is not int or self.output_tokens < 1
@@ -93,9 +94,13 @@ class ProfileInference:
         return len(self._tokenize(request))
 
     def _tokenize(self, request: ProfileRequest) -> tuple[int, ...]:
+        render = render_messages
+        if self.config.awq_s3c:
+            from profile_v2 import render_messages as render
         return tuple(self.engine.tokenizer.apply_chat_template(
-            render_messages(request), tokenize=True, add_generation_prompt=True,
+            render(request), tokenize=True, add_generation_prompt=True,
             enable_thinking=False, return_dict=False))
+
 
     def prepare(self, request: ProfileRequest) -> Prepared:
         ids = self._tokenize(request)
@@ -108,4 +113,12 @@ class ProfileInference:
             Request(request.request_id, "", (), self.config.output_tokens), prepared)
         if decoded.finish_reason != "stop":
             raise ProfileError("output")
-        return ProfileGenerated(parse_output(decoded.message), self.config.model_name, decoded.output_tokens)
+        raw = decoded.message
+        if self.config.awq_s3c:
+            from profile_s3c import normalize
+
+            candidate, _ = normalize(raw)
+            if candidate is None:
+                raise ProfileError("output")
+            raw = candidate
+        return ProfileGenerated(parse_output(raw, model_output=True), self.config.model_name, decoded.output_tokens)
