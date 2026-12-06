@@ -70,7 +70,7 @@ class LocalQueryEncoder:
                 return None
             candidate_path = Path(record_encoding.__file__).resolve().parents[1] / "configs/encoding-candidate.json"
             candidate = record_encoding.read_candidate(candidate_path)
-            manifest = EncoderManifest.model_validate_json(manifest_path.read_bytes())
+            manifest = EncoderManifest.read(manifest_path)
             if (manifest.model_id, manifest.revision) != (candidate.model_id, candidate.intended_revision):
                 return None
             manifest.verify(root)
@@ -79,9 +79,11 @@ class LocalQueryEncoder:
             # The SDK logs the absolute model directory at INFO before loading weights.
             sdk_logger.setLevel(max(logging.WARNING, sdk_logger.getEffectiveLevel()))
             try:
-                return record_encoding.LocalEncoder(root, candidate)
+                encoder = record_encoding.LocalEncoder(root, candidate)
             finally:
                 sdk_logger.setLevel(previous_level)
+            manifest.verify(root)
+            return encoder
         except Exception:  # noqa: BROAD_EXCEPT_OK — optional SDK initialization boundary.
             # Cache failure without retaining SDK messages, paths or tracebacks.
             return None

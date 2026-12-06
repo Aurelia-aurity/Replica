@@ -1,15 +1,35 @@
 """Verify an immutable model directory against an independently approved manifest."""
 
+import json
+import os
 from hashlib import file_digest
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import Annotated
+from typing import Annotated, Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+_MAX_MANIFEST_BYTES: Final = 1024 * 1024
+# Windows lacks O_NOFOLLOW; retain the pre-open lstat and descriptor checks.
+_ARTIFACT_OPEN_FLAGS: Final = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+_JSONValue = TypeVar("_JSONValue")
 
 
 class ArtifactMismatch(Exception):
     """The local files are not the approved model artifacts."""
+
+
+def _unique_object(pairs: list[tuple[str, _JSONValue]]) -> dict[str, _JSONValue]:
+    """Reject duplicate keys before JSON objects become dictionaries."""
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ArtifactMismatch
+    return result
+
+
+def _open_artifact(path: str, flags: int) -> int:
+    # A FIFO substituted after lstat must not block before fstat can reject it.
+    return os.open(path, flags | _ARTIFACT_OPEN_FLAGS)
 
 
 class EncoderManifest(BaseModel):
@@ -22,20 +42,36 @@ class EncoderManifest(BaseModel):
         Field(min_length=1),
     ]
 
+    @classmethod
+    def read(cls, path: Path) -> "EncoderManifest":
+        """Read a bounded approval file and validate every JSON object."""
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size > _MAX_MANIFEST_BYTES:
+                raise ArtifactMismatch
+            raw = stream.read(_MAX_MANIFEST_BYTES + 1)
+            if len(raw) > _MAX_MANIFEST_BYTES:
+                raise ArtifactMismatch
+        return cls.model_validate(json.loads(raw, object_pairs_hook=_unique_object))
+
     def verify(self, root: Path) -> None:
         """Check every file, rejecting links, special files, omissions and extras."""
         remaining = set(self.files)
         directories = [root]
         while directories:
             for path in directories.pop().iterdir():
-                mode = path.lstat().st_mode
-                if S_ISDIR(mode):
+                expected = path.lstat()
+                if S_ISDIR(expected.st_mode):
                     directories.append(path)
                     continue
                 name = path.relative_to(root).as_posix()
-                if not S_ISREG(mode) or name not in remaining:
+                if not S_ISREG(expected.st_mode) or name not in remaining:
                     raise ArtifactMismatch
-                with path.open("rb") as stream:
+                with open(path, "rb", opener=_open_artifact) as stream:
+                    opened = os.fstat(stream.fileno())
+                    if not S_ISREG(opened.st_mode) or (
+                        opened.st_ino, opened.st_dev, opened.st_size
+                    ) != (expected.st_ino, expected.st_dev, expected.st_size):
+                        raise ArtifactMismatch
                     if file_digest(stream, "sha256").hexdigest() != self.files[name]:
                         raise ArtifactMismatch
                 remaining.remove(name)

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sys
 from collections.abc import Iterator
 from hashlib import sha256
@@ -9,7 +10,7 @@ from pathlib import Path
 from struct import pack, unpack
 from threading import get_ident
 from types import ModuleType
-from typing import Literal, assert_never
+from typing import Literal, assert_never, get_args
 from uuid import UUID
 
 import pytest
@@ -18,6 +19,7 @@ from anyio.abc import TaskStatus
 
 from app.core.config import Settings
 from app.services import persona_readiness, query_encoder
+from app.services.encoder_artifacts import ArtifactMismatch, EncoderManifest
 from app.services.query_encoder import QueryEncoderUnavailable, get_query_encoder
 from tests.test_persona_flow import PersonaDB
 
@@ -128,12 +130,16 @@ def test_documents_and_queries_share_verified_cpu_model(sdk) -> None:
     assert model.seen == ["2026-12-05 | 화자 (persona)\n합성 기록", "가" * 510]
 
 
-@pytest.mark.parametrize("change", ["revision", "weight", "extra", "missing", "manifest", "load"])
+ModelChange = Literal[
+    "revision", "weight", "extra", "missing", "manifest", "load", "duplicate", "oversized", "changed_during_load",
+]
+
+
+@pytest.mark.parametrize("change", get_args(ModelChange))
 def test_unverified_or_unloadable_model_fails_closed(
-    sdk, monkeypatch: pytest.MonkeyPatch,
-    change: Literal["revision", "weight", "extra", "missing", "manifest", "load"],
+    sdk, monkeypatch: pytest.MonkeyPatch, change: ModelChange,
 ) -> None:
-    _, loads, configured = sdk
+    model, loads, configured = sdk
     root, manifest = configured.query_encoder_model_dir, configured.query_encoder_manifest
     assert root is not None and manifest is not None
     match change:
@@ -148,22 +154,65 @@ def test_unverified_or_unloadable_model_fails_closed(
             (root / "model.safetensors").rename(root.parent / "missing.safetensors")
         case "manifest":
             configured.query_encoder_manifest = None
+        case "duplicate":
+            duplicate = b'"files": {"modules.json": "' + b"0" * 64 + b'", '
+            manifest.write_bytes(manifest.read_bytes().replace(b'"files": {', duplicate, 1))
+        case "oversized":
+            manifest.write_bytes(manifest.read_bytes() + b" " * (1024 * 1024))
         case "load":
             def fail_load(*args, **kwargs) -> None:
                 loads.append(get_ident())
                 raise RuntimeError
 
             monkeypatch.setattr(sys.modules["sentence_transformers"], "SentenceTransformer", fail_load)
+        case "changed_during_load":
+            load = sys.modules["sentence_transformers"].SentenceTransformer
+
+            def changed_load(path: str, **options: str | bool | dict[str, str | bool | None]):
+                (Path(path) / "model.safetensors").write_bytes(b"changed synthetic weights")
+                return load(path, **options)
+
+            monkeypatch.setattr(sys.modules["sentence_transformers"], "SentenceTransformer", changed_load)
         case unreachable:
             assert_never(unreachable)
     adapter = get_query_encoder()
     assert adapter is not None
 
     for _ in range(2):
-        with pytest.raises(QueryEncoderUnavailable):
+        with pytest.raises(QueryEncoderUnavailable, match="^$"):
             run(adapter.encode, "합성 질문")
 
-    assert len(loads) == (1 if change == "load" else 0)
+    assert len(loads) == (1 if change in {"load", "changed_during_load"} else 0)
+    assert model.seen == []
+
+
+@pytest.mark.parametrize("kind", [
+    pytest.param("symlink", marks=pytest.mark.skipif(sys.platform == "win32", reason="symlink privilege required")),
+    pytest.param("fifo", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO unavailable")),
+    "nested",
+])
+def test_manifest_rejects_unapproved_file_types_and_nested_extras(
+    tmp_path: Path, kind: Literal["symlink", "fifo", "nested"],
+) -> None:
+    root, outside = tmp_path / "weights", tmp_path / "approved.json"
+    root.mkdir()
+    approved = root / outside.name
+    match kind:
+        case "symlink":
+            outside.touch()
+            approved.symlink_to(outside)
+        case "fifo":
+            os.mkfifo(approved)
+        case "nested":
+            approved.touch()
+            (root / "nested").mkdir()
+            (root / "nested" / approved.name).touch()
+        case unreachable:
+            assert_never(unreachable)
+    manifest = EncoderManifest(model_id=MODEL, revision=REVISION, files={approved.name: sha256(b"").hexdigest()})
+
+    with pytest.raises(ArtifactMismatch):
+        manifest.verify(root)
 
 
 def test_unreadable_weights_fail_once_across_concurrent_query_and_records(
