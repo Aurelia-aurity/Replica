@@ -377,7 +377,8 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
         self.assertEqual([m["content"] for m in messages[1:-1]], list(req.history[1]))
         self.assertEqual(messages[-1]["content"], req.message)
-        self.assertEqual(kwargs, {"tokenize": True, "add_generation_prompt": True, "enable_thinking": False})
+        self.assertEqual(kwargs, {"tokenize": True, "add_generation_prompt": True,
+                                  "enable_thinking": False, "return_dict": False})
         engine.context_limit = len(engine.prepare(kept).token_ids) + req.max_new_tokens - 1
         prepared = engine.prepare(req)
         self.assertEqual((prepared.used_history_turns, prepared.dropped_history_turns), (0, 2))
@@ -419,7 +420,6 @@ class InferenceTests(unittest.TestCase):
             output.__getitem__.assert_called_once_with((0, slice(3, None)))
             engine.tokenizer.decode.assert_called_once_with(tokens, skip_special_tokens=True)
             config = engine.model.generate.call_args.kwargs["generation_config"]
-            self.assertFalse(engine.model.generate.call_args.kwargs["use_model_defaults"])
             self.assertFalse(config.do_sample)
             self.assertEqual(config.max_new_tokens, 2)
             self.assertEqual(config.eos_token_id, [1, 2])

@@ -41,7 +41,8 @@ class Message(TypedDict):
 
 class Tokenizer(Protocol):
     def apply_chat_template(self, messages: list[Message], *, tokenize: bool,
-                            add_generation_prompt: bool, enable_thinking: bool) -> list[int]: ...
+                            add_generation_prompt: bool, enable_thinking: bool,
+                            return_dict: Literal[False]) -> list[int]: ...
 
 
 class GenerationEngine(Protocol):
@@ -94,7 +95,7 @@ class ProfileInference:
     def _tokenize(self, request: ProfileRequest) -> tuple[int, ...]:
         return tuple(self.engine.tokenizer.apply_chat_template(
             render_messages(request), tokenize=True, add_generation_prompt=True,
-            enable_thinking=False))
+            enable_thinking=False, return_dict=False))
 
     def prepare(self, request: ProfileRequest) -> Prepared:
         ids = self._tokenize(request)

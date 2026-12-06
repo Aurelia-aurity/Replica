@@ -126,7 +126,8 @@ class Tokenizer(Protocol):
     def encode(self, text: str, *, add_special_tokens: bool) -> list[int]: ...
 
     def apply_chat_template(self, messages: list[dict[str, str]], *, tokenize: bool,
-                            add_generation_prompt: bool, enable_thinking: bool) -> list[int]: ...
+                            add_generation_prompt: bool, enable_thinking: bool,
+                            return_dict: Literal[False]) -> list[int]: ...
 
 
 class GenerationEngine(Protocol):
@@ -181,7 +182,8 @@ class PersonaInference:
                 messages.append({"role": "user", "content": question})
             with timed("template_tokenize"):
                 ids = self.engine.tokenizer.apply_chat_template(
-                    messages, tokenize=True, add_generation_prompt=True, enable_thinking=False)
+                    messages, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+                    return_dict=False)
             if len(ids) + request.max_new_tokens <= self.engine.context_limit:
                 return Prepared(tuple(ids), len(request.history) - dropped, dropped)
         raise ContextLimitExceeded

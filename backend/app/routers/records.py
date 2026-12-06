@@ -10,6 +10,7 @@ from app.core.auth import get_user_db
 from app.core.storage import get_storage
 from app.schemas.record import RecordCreate, RecordList, RecordOut, RecordReserved, UploadedBody
 from app.services import records as service
+from app.services.record_processing import ProcessingDependencies, STTFactory, get_record_stt, process_uploaded
 
 router = APIRouter(prefix="/records", tags=["records"])
 
@@ -48,8 +49,10 @@ async def record_uploaded(
     body: UploadedBody | None = None,
     user_db: db.UserDatabase = Depends(get_user_db),
     storage: StorageClient = Depends(get_storage),
+    stt: STTFactory = Depends(get_record_stt),
 ):
-    return _public(await service.mark_uploaded(user_db, storage, record_id, body))
+    row = await service.mark_uploaded(user_db, storage, record_id, body)
+    return _public(await process_uploaded(user_db, row, ProcessingDependencies(storage, stt)))
 
 
 @router.get("", response_model=RecordList, summary="기록 목록")

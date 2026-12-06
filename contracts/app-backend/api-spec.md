@@ -138,7 +138,9 @@
 | content | string | 전사문·텍스트 (비어 있지 않음) |
 | status | string | `draft` · `confirmed` · `superseded` |
 | confirmed_at | datetime \| null | 확정 시각 (`confirmed`일 때 필수) |
-| created_at, updated_at | datetime | 생성·수정 시각 |
+| updated_at | datetime | 수정 시각. 편집과 확정의 경합 확인에 사용 |
+
+응답에 `segments`나 DB 내부 필드는 포함하지 않습니다.
 
 #### 말투 프로필 객체
 
@@ -708,13 +710,13 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #9 |
-| 내부 호출 | DB `update_record_upload(record_id, expected_updated_at, status='uploaded', speakers, error_code=None)`(#124. 검증한 최종 화자·`uploaded` 상태·오류 해제를 한 번에 저장). 이 API는 여기까지만 하며 확정·색인·분석은 후속 작업입니다 |
+| 내부 호출 | `update_record_upload`로 검증한 화자와 `uploaded`를 저장한 뒤 `finish_record_processing`으로 최초 전사 결과를 저장합니다 |
 
-이후 `processing`, `ready`, `failed`로의 상태 변경은 서버가 처리하고 앱은 기록 조회로 확인합니다. 텍스트 기록은 서버가 파일 전체를 읽어 파싱하므로 이 호출에 시간이 걸릴 수 있습니다. 앱의 대기 시간은 #96 측정 뒤 정하며 이 계약에서는 정하지 않습니다.
+E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응답은 `ready` 또는 `failed`일 수 있고, 같은 처리가 진행 중이면 `uploaded`일 수 있습니다. `uploaded`에서 처리가 중단되면 같은 완료 요청으로 재개할 수 있습니다. 앱은 기록 조회로 상태를 확인합니다. 영속 작업 큐는 E4 범위입니다.
 
 서버는 Storage에 원본이 있고 `size_bytes`와 같은지 확인한 뒤 `uploaded`로 바꿉니다. 원본이 없으면 409 `UPLOAD_MISSING`, 원본은 있지만 크기가 `size_bytes`와 다르면 409 `UPLOAD_SIZE_MISMATCH`입니다(제안). 복구 절차는 두 경우가 다릅니다(아래 '기록 파일 업로드'의 '끊긴 전송·응답 유실'). 이미 `uploaded` 이후 상태인 기록에 다시 호출하면(응답을 받지 못해 재호출한 경우) 200으로 현재 기록을 그대로 돌려줍니다. 다만 200은 본문이 없거나 화자 키를 생략했거나 보낸 값(앞뒤 공백 제거)이 저장된 확정값과 같을 때만이며, 저장된 확정값과 다른 화자 값을 보내면 409 `CONFLICT`입니다(제안. 앱 담당이 동의했고 DB 담당이 개발 환경에서 확인했으며 PM 승인 전). 동시에 다른 요청이 먼저 다른 화자로 확정한 경우도 같습니다. 완료 검증까지 마친 요청이 저장 직전에 충돌했다면, 그때 적용한 최종 화자 쌍(본문에서 생략한 키는 예약값)이 새로 확정된 값과 다를 때 본문이 없었어도 409입니다(같은 쌍이면 200). 명시적 `null`은 '없음'이므로 저장값이 있으면 409입니다. 확정된 화자는 이 호출로 바꾸지 않으며(확정 뒤 변경은 #10), 호출한 쪽이 고른 화자가 저장된 것으로 오인하지 않도록 하기 위한 규칙입니다.
 
-이 호출이 하는 일은 검증과 `uploaded` 표시까지이며, `uploaded`는 마스킹·확정·색인·분석·반영이 끝났다는 뜻이 아닙니다. 아래는 후속 작업(#10·#112·#113·#122)이 이어서 처리할 흐름입니다. **텍스트 기록**은 서버가 본문을 처리해 `revision 1`을 만들고 **자동으로 확정**한 뒤 색인과 말투 프로필 분석을 이어서 수행합니다. 자동 확정은 텍스트 기록의 최초 `revision 1`에만 적용하며 화자 확인을 대신하지 않습니다. 카카오톡 기록은 화자 확인이 끝나 `uploaded`가 된 뒤에만 자동 확정·색인·분석을 시작하고, 확인 전 기록은 `reflected`로 표시되지 않습니다. 이후 텍스트 초안(`revision 2` 이상)은 앱이 확정 API로 명시 확정하며, 카카오톡 기록이면 화자 확인이 승계되어야 확정되고 승계되지 않으면 색인·분석을 시작하지 않습니다(아래 '화자 확인의 적용 범위'). **음성 기록**은 STT로 `revision 1` 초안을 만들고, 사용자가 앱에서 확인·수정해 확정(`confirm`)하면 같은 후속을 수행합니다. 반영 진행은 기록 객체의 `reflection_status`로 확인합니다. 텍스트 자동 확정·색인·분석도 저장·임베딩 전에 마스킹(`contracts/backend-ai/api-spec.md`의 '기록 민감정보 마스킹')을 거쳐야 합니다. 마스킹 구현 담당과 진행 조건은 #74에서 정하며, 정해지기 전에는 합성 자료나 공유 권한이 확인된 자료로만 검증합니다.
+**텍스트 기록**은 화자 검증을 통과한 뒤 `revision 1`을 만들고 자동 확정합니다. **음성 기록**은 STT로 `revision 1`을 만들되 `draft`로 남깁니다. 두 경로 모두 초안 생성과 `ready` 기록은 한 트랜잭션입니다. 원본 읽기·텍스트 처리·STT 실패는 각각 `record_source_unavailable`, `record_invalid_text`, `record_stt_failed` 중 하나를 `error_code`에 남기고 기록은 `failed`가 됩니다. 확정은 개인화 반영이 아니며 마스킹·색인·프로필 분석은 여기서 수행하지 않습니다. 정책 합의 전에는 합성 자료로만 검증합니다.
 
 ##### 요청
 
@@ -766,9 +768,9 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 항목 | 내용 |
 |---|---|
 | 적용 대상 | 확인은 **그 기록의 최초 업로드**와 그 파일에서 만든 텍스트 `revision 1`, 그리고 기록 안의 화자(파일에 표시된 문자열)에 연결됩니다. 다른 기록과 다른 대화 상대에는 적용되지 않고, 표시 문자열을 사람·계정을 가리키는 전역 ID로 쓰지 않습니다 |
-| 최초 확정 | `/uploaded`에서 위 검증을 통과한 값이 곧 확인입니다. 이 값으로 `revision 1`을 자동 확정하고 색인·분석을 시작합니다(자동 확정·색인·분석은 후속 작업이며, `/uploaded`는 확인값을 저장하고 `uploaded`로 표시하는 데까지입니다) |
+| 최초 확정 | `/uploaded`에서 검증을 통과한 값으로 `revision 1`을 자동 확정합니다. 색인·분석은 E4 후속 작업입니다 |
 | 승계 | 새 초안(`revision 2` 이상)을 확정(`confirm`)할 때 서버가 그 내용에서 화자 목록을 다시 판정합니다. 서버가 판정한 화자 집합이 확인 당시와 같고(각 이름의 앞뒤 공백을 제거한 문자열이 정확히 같은 집합이며 순서와 메시지 수는 무관), 확인한 `target_speaker`(2명 이상이면 `provider_speaker`도)가 그 집합에 있으면 기존 확인을 **승계**하며 앱의 추가 확인은 필요 없습니다. 내용만 다듬는 수정은 이 경우입니다 |
-| 무효화·재확인 | 화자 이름을 바꾸거나 화자가 늘거나 줄어 승계 조건이 깨지면 확인이 무효이므로 `confirm`이 422(`SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`)이고 응답에 서버가 본 `speakers`가 들어 있습니다. 새 초안은 `draft`로 남아 확정되지 않으며 이전 확정본이 계속 현재 버전입니다. 앱은 `confirm` 본문에 화자 값을 담아 다시 호출하거나, 초안을 `PATCH`로 고친 뒤 다시 `confirm`합니다(아래 '전사문 확정') |
+| 무효화·재확인 | 화자 집합이 바뀌면 `confirm`은 422 `SPEAKER_*`와 초안의 `speakers`를 반환합니다. 초안과 이전 확정본은 그대로 둡니다. E3에서는 `PATCH`로 초안의 화자 표기를 복구한 뒤 다시 확정할 수 있습니다. 화자 재선택 본문과 화면은 후속 범위입니다 |
 | 카카오톡 형식이 사라진 초안 | 최초 업로드가 카카오톡으로 판정된 기록의 새 초안이 카카오톡 형식이 아니게 되면 승계할 수 없고 `confirm`은 422 `SPEAKER_NOT_FOUND`(`speakers`는 빈 배열)입니다. 화자 값을 지워도 통과하지 않으며, 앱은 초안을 카카오톡 형식으로 되돌려야 합니다. 화자 표시를 지워 전체를 `persona`로 만드는 우회를 막기 위한 규칙입니다 |
 | 화자가 3명 이상 | 대화 상대(`target_speaker`)와 제공자(`provider_speaker`) 두 사람만 고르고, 나머지 화자는 `other`(문맥 전용)로 봅니다(`contracts/backend-ai/api-spec.md`의 화자 역할). 승계의 화자 집합에는 모든 화자가 포함됩니다. 서버가 인정하는 화자 이름은 앞뒤 공백 제거 후 100자 이하이며(선택 가능한 이름의 한도와 같음), 서로 다른 화자는 2000명까지입니다. 이를 넘는 파일은 '업로드 뒤 검증'의 '내용 형식'대로 422(`INVALID_INPUT`)로 거절하며 일반 텍스트로 재분류하지 않습니다(제안). 화자 이름에는 `]`가 들어갈 수 있으며, 서버는 뒤따르는 `] [오전\|오후 시:분] ` 경계가 처음 나오는 곳까지를 이름으로 봅니다. 앱은 화자가 매우 많은 파일의 선택 화면을 목록으로 처리해야 합니다 |
 | 유효한 연결이 없을 때 | 확인이 승계되지 않은 텍스트 버전은 확정되지 않으므로 색인·말투 프로필 분석을 시작하지 않고 `reflected`로 표시되지 않습니다 |
@@ -814,13 +816,13 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-textver-list"></a>
 
-#### `GET /records/{record_id}/text-versions` (제안) — 전사문 초안·확정본 조회
+#### `GET /records/{record_id}/text-versions` (로컬 구현) — 전사문 초안·확정본 조회
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #10 |
-| 내부 호출 | DB `list_text_versions(record_id)` (revision 오름차순) · `get_text_version(text_version_id)` |
+| 내부 호출 | DB `list_text_versions(record_id)` (`revision` 오름차순). 없는 기록·다른 사용자 기록·삭제 중 기록은 404 `NOT_FOUND` |
 
 ##### 요청
 
@@ -834,6 +836,8 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 필드 | 형식 | 설명 |
 |---|---|---|
 | items | array | 텍스트 버전 목록. `revision` 오름차순 |
+
+업로드 한도(25 MiB) 안에서 처리·확정된 TXT는 `content` 전체를 반환합니다. 백엔드는 DB에서 한 개정씩 읽어 목록을 조립하며, 앱은 기존과 같이 한 번만 요청합니다.
 
 ##### `items` 항목
 
@@ -871,7 +875,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-textver-edit"></a>
 
-#### `PATCH /text-versions/{text_version_id}` (제안) — 전사문 수정
+#### `PATCH /text-versions/{text_version_id}` (로컬 구현) — 전사문 수정
 
 | 항목 | 내용 |
 |---|---|
@@ -886,7 +890,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | text_version_id | path | uuid | 필수 | 수정할 텍스트 버전. `draft` 상태만 가능 |
 | content | body | string | 필수 | 수정한 텍스트. 비어 있지 않음 |
-| expected_updated_at | body | datetime | 필수 | 조회했을 때 받은 `updated_at`. 서버의 값과 다르면 충돌(409) |
+| expected_updated_at | body | datetime | 필수 | 조회한 `updated_at`을 시간대가 있는 ISO 8601로 전송. 비초안·구버전·시각 불일치는 409 `EDIT_CONFLICT`, 다른 사용자의 버전이나 삭제 중 기록은 404 `NOT_FOUND` |
 
 ##### 응답 (200) · 텍스트 버전
 
@@ -896,17 +900,17 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-textver-confirm"></a>
 
-#### `POST /text-versions/{text_version_id}/confirm` (제안) — 전사문 확정
+#### `POST /text-versions/{text_version_id}/confirm` (로컬 구현) — 전사문 확정
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1·2 · #10 |
-| 내부 호출 | DB `confirm_record_text(text_version_id)` → (서버 후속) `save_record_chunks`, `publish_style_profile` |
+| 내부 호출 | DB `confirm_current_record_text`가 최신 초안과 수정 시각을 잠금 아래 확인한 뒤 `confirm_record_text_v2` 실행 |
 
 확정되면 이전 확정본은 `superseded`가 되고, 확정된 텍스트만 개인화에 사용됩니다. 프로필 생성 진행 상태는 말투 프로필 조회로 확인합니다.
 
-이 API는 사용자가 전사문 초안을 확정할 때 앱이 호출합니다. 대상은 **모든 음성 기록의 초안**(`revision 1` 이상)과 **텍스트 기록의 초안 중 `revision 2` 이상**입니다. 텍스트 기록의 최초 `revision 1`은 서버가 자동으로 확정하므로 앱이 호출하지 않습니다. 이미 확정된 버전에 다시 호출하면 409 `CONFLICT`입니다. 카카오톡 기록의 초안은 확정할 때 서버가 내용에서 화자를 다시 판정해 기존 화자 확인이 승계되는지 검사하며, 승계되지 않으면 422 `SPEAKER_*`와 서버가 본 `speakers`를 돌려주고 초안을 확정하지 않습니다. 확정 뒤 색인과 프로필 분석은 서버가 이어서 수행하고, 진행은 기록의 `reflection_status`와 말투 프로필 조회의 분석 상태로 확인합니다.
+요청 본문은 없습니다. 텍스트 기록의 최초 버전은 자동 확정되므로 앱은 주로 음성 초안에 이 API를 호출합니다. 직접 중복 요청은 409 `CONFLICT`이며 응답이 유실되면 GET 목록에서 확정본을 복구합니다. 카카오톡 초안의 화자 확인이 승계되지 않으면 422 `SPEAKER_*`와 `speakers`를 반환합니다. 이번 구현은 색인·분석을 시작하지 않습니다.
 
 ##### 요청
 
@@ -914,8 +918,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 |---|---|---|---|---|
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | text_version_id | path | uuid | 필수 | 확정할 초안 |
-| target_speaker | body | string \| null | 선택 | (제안) 카카오톡 기록에서 화자 확인이 승계되지 않아 다시 선택할 때만 보냄. 생략은 기존 확인 유지, 값은 교체, `null`은 해제(`/uploaded`와 같은 규칙). 검증은 이렇게 합친 최종 값에 '최종 선택값'과 같이 적용하되 서버 목록은 이 초안의 내용에서 판정함 |
-| provider_speaker | body | string \| null | 선택 | (제안) 위와 같음. 화자가 2명 이상일 때만 값을 보냄 |
+| X-Expected-Updated-At | header | datetime | 필수 | 앱이 검토한 `updated_at`을 시간대와 마이크로초까지 보존한 ISO 8601 값으로 전송. 누락 또는 불일치하면 `409 CONFLICT`이고 확정되지 않음 |
 
 ##### 응답 (200) · 텍스트 버전
 
@@ -928,10 +931,10 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 상태 | `code` | 상황 | 복구 |
 |---|---|---|---|
 | 401 | `UNAUTHENTICATED` | 로그인하지 않음·토큰 만료 | 다시 로그인 |
-| 404 | `NOT_FOUND` | 없거나 남의 텍스트 버전 | 기록을 새로고침 |
-| 409 | `CONFLICT` | 이미 확정된 버전이거나 `draft`가 아님 | 최신 버전을 조회 |
-| 422 | `SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`(`retryable: true`) | 카카오톡 기록의 화자 확인이 승계되지 않음. 응답에 `speakers` | 초안은 `draft`로 남음. 화자 값을 담아 다시 `confirm`하거나 `PATCH`로 고친 뒤 다시 `confirm` |
-| 422 | `INVALID_INPUT` | 최종 선택값의 형식 오류(길이·쌍·동일인) | 값을 고쳐 다시 `confirm` |
+| 404 | `NOT_FOUND` | 없거나 남의 버전, 또는 삭제 중인 기록 | 기록을 새로고침 |
+| 409 | `CONFLICT` | 이미 확정됨, 비초안, 구버전 또는 수정 시각 불일치 | 최신 버전을 조회 |
+| 422 | `SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`(`retryable: true`) | 카카오톡 화자 확인이 승계되지 않음. `speakers` 포함 | 초안의 화자 표기를 복구한 뒤 다시 확정 |
+| 422 | `INVALID_INPUT` | UUID, 시각 또는 초안 형식 오류 | 요청이나 초안 수정 |
 
 <a id="a-profile"></a>
 
