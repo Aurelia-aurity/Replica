@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import file_digest
 from pathlib import Path
-from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
 from typing import Annotated, BinaryIO, Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -39,6 +39,13 @@ def _is_reparse_point(info: os.stat_result) -> bool:
         getattr(info, "st_reparse_tag", 0)
         or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
     )
+
+
+def require_real_root(root: Path) -> None:
+    """Reject a model root that is itself a symlink or junction; parent links are resolved later."""
+    info = root.lstat()
+    if S_ISLNK(info.st_mode) or _is_reparse_point(info):
+        raise ArtifactMismatch
 
 
 @contextmanager
@@ -81,6 +88,7 @@ class EncoderManifest(BaseModel):
 
     def verify(self, root: Path) -> None:
         """Check every file, rejecting links, special files, omissions and extras."""
+        require_real_root(root)
         remaining = set(self.files)
         directories = [root]
         while directories:

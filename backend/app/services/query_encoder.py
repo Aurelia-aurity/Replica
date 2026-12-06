@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from anyio import CapacityLimiter, to_thread
 
 from app.core.config import get_settings
-from app.services.encoder_artifacts import EncoderManifest
+from app.services.encoder_artifacts import EncoderManifest, require_real_root
 
 if TYPE_CHECKING:
     from encoding_types import EncodedRows, EncodingLimits, SourceRecord
@@ -64,6 +64,7 @@ class LocalQueryEncoder:
                 return None
             import record_encoding
 
+            require_real_root(self._model_dir)
             root = self._model_dir.resolve(strict=True)
             if manifest_path.resolve(strict=True).is_relative_to(root):
                 return None

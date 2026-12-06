@@ -64,7 +64,8 @@ def sdk(monkeypatch: pytest.MonkeyPatch, configured: Settings):
 
     def load(path: str, **options: str | bool | dict[str, str | bool | None]) -> ModelBoundary:
         loads.append(get_ident())
-        assert path == str(configured.query_encoder_model_dir)
+        assert configured.query_encoder_model_dir is not None
+        assert path == str(configured.query_encoder_model_dir.resolve(strict=True))
         assert (options["device"], options["local_files_only"], options["trust_remote_code"]) == (
             "cpu", True, False,
         )
@@ -252,6 +253,56 @@ def test_approval_manifest_replaced_after_lstat_is_rejected(
         EncoderManifest.read(manifest)
 
 
+def _create_junction(target: Path, junction: Path) -> None:
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(target), str(junction))
+    except AttributeError:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(target)], check=True)
+
+
+def _assert_linked_root_fails_closed(sdk, linked: Path) -> None:
+    model, loads, configured = sdk
+    assert configured.query_encoder_manifest is not None
+    manifest = EncoderManifest.read(configured.query_encoder_manifest)
+    configured.query_encoder_model_dir = linked
+    adapter = get_query_encoder()
+    assert adapter is not None
+
+    with pytest.raises(QueryEncoderUnavailable, match="^$"):
+        run(adapter.encode, "합성 질문")
+    with pytest.raises(ArtifactMismatch):
+        manifest.verify(linked)
+    assert loads == [] and model.seen == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink privilege required")
+def test_symlinked_model_root_fails_closed(sdk, tmp_path: Path) -> None:
+    linked = tmp_path / "linked-weights"
+    linked.symlink_to(sdk[2].query_encoder_model_dir, target_is_directory=True)
+    _assert_linked_root_fails_closed(sdk, linked)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction")
+def test_junction_model_root_fails_closed(sdk, tmp_path: Path) -> None:
+    linked = tmp_path / "junction-weights"
+    _create_junction(sdk[2].query_encoder_model_dir, linked)
+    _assert_linked_root_fails_closed(sdk, linked)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink privilege required")
+def test_real_model_root_under_linked_parent_loads(sdk, tmp_path: Path) -> None:
+    _, loads, configured = sdk
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    configured.query_encoder_model_dir = alias / "weights"
+    adapter = get_query_encoder()
+    assert adapter is not None
+
+    assert run(adapter.encode, "합성 질문").vector == UNIT_VECTOR
+    assert len(loads) == 1
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows junction")
 def test_junction_to_hash_matching_outside_folder_fails_closed(sdk, tmp_path: Path) -> None:
     model, loads, configured = sdk
@@ -263,11 +314,7 @@ def test_junction_to_hash_matching_outside_folder_fails_closed(sdk, tmp_path: Pa
     approved = json.loads(manifest.read_text(encoding="utf-8"))
     approved["files"]["tokenizer/vocab.txt"] = sha256(b"synthetic vocab").hexdigest()
     manifest.write_text(json.dumps(approved), encoding="utf-8")
-    try:
-        import _winapi
-        _winapi.CreateJunction(str(external), str(junction))
-    except AttributeError:
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(external)], check=True)
+    _create_junction(external, junction)
     adapter = get_query_encoder()
     assert adapter is not None
 
