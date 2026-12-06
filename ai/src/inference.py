@@ -69,7 +69,8 @@ class Inference:
                 messages.append({"role": "user", "content": request.message})
             with timed("template_tokenize"):
                 ids = self.tokenizer.apply_chat_template(
-                    messages, tokenize=True, add_generation_prompt=True, enable_thinking=False)
+                    messages, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+                    return_dict=False)
             if len(ids) + request.max_new_tokens <= self.context_limit:
                 return Prepared(tuple(ids), len(request.history) - dropped, dropped)
         raise ContextLimitExceeded
@@ -99,7 +100,7 @@ class Inference:
                     with timed("model_generate_call"):
                         outputs = self.model.generate(
                             input_ids=inputs, attention_mask=torch.ones_like(inputs),
-                            generation_config=generation, use_model_defaults=False, **options)
+                            generation_config=generation, **options)
                 finally:
                     if observer:
                         observer.end_ns = timing.now()
