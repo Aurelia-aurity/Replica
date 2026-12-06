@@ -43,6 +43,8 @@ class UploadedBody(BaseModel):
 
 
 class RecordOut(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     id: UUID
     persona_id: UUID
     kind: Literal["text", "audio"]
@@ -50,6 +52,7 @@ class RecordOut(BaseModel):
     mime_type: str
     size_bytes: int | None = None
     status: Literal["uploading", "uploaded", "processing", "ready", "failed", "deleting"]
+    reflection_status: Literal["none", "pending", "reflected", "failed"] = "none"
     consent_at: datetime | None = None
     consent_version: str | None = None
     consent_scopes: list[str] = []
@@ -61,6 +64,8 @@ class RecordOut(BaseModel):
 
 
 class UploadOut(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     url: str
     method: Literal["PUT"] = "PUT"
     headers: dict[str, str]
@@ -72,6 +77,8 @@ class RecordReserved(RecordOut):
 
 
 class RecordList(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     items: list[RecordOut]
     limit: int
     offset: int

@@ -936,6 +936,10 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 | 422 | `SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`(`retryable: true`) | 카카오톡 화자 확인이 승계되지 않음. `speakers` 포함 | 초안의 화자 표기를 복구한 뒤 다시 확정 |
 | 422 | `INVALID_INPUT` | UUID, 시각 또는 초안 형식 오류 | 요청이나 초안 수정 |
 
+### 기록 응답의 반영 상태 (#137)
+
+기록 응답의 `reflection_status`는 `none`, `pending`, `reflected`, `failed` 중 하나입니다. 준비 전 기록은 `none`입니다. 준비된 기록은 현재 자료의 색인과 프로필 반영 여부를 조회합니다. 해당 자료에 대해 새 분석이 대기 중이면 스냅샷을 잡기 전에도 `pending`이며, 작업이 만료되거나 결과를 확정할 수 없으면 `failed`입니다. 반영 상태 조회는 분석을 자동 등록하지 않습니다.
+
 <a id="a-profile"></a>
 
 #### `GET /personas/{persona_id}/style-profile` — 현재 말투 프로필·분석 상태 조회

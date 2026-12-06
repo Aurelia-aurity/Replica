@@ -1,7 +1,7 @@
 """기록 읽기·상태 변경용 테스트 대역."""
 
 from datetime import datetime, timedelta, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app import db
 from app.db.record_text_types import FailedProcessing, ProcessedText
@@ -62,6 +62,11 @@ class FakeRecordQueries:
         if row is None or row["status"] == "deleting":  # 삭제 중인 기록은 RLS가 숨긴다
             raise db.NotFoundError(code="P0002")
         return dict(row)
+
+    async def get_record_reflection(self, record_id: str | UUID) -> str:
+        """An isolated fake has not published a profile for any record."""
+        await self.get_record(record_id)
+        return "pending"
 
     async def list_records(self, *, persona_id=None, limit=50, offset=0):
         rows = [r for r in self.records.values()
