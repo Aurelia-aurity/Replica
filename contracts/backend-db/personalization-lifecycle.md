@@ -93,6 +93,8 @@ get_profile_analysis_result의 publication_state는 committed·not_committed·un
 
 인코더 ID·리비전·차원은 빌드에 고정한다. 청크 배치를 여러 번 저장할 수 있지만 전체 원본 범위를 검증하기 전에는 활성화할 수 없다. 실패한 교체는 기존 유효 빌드를 유지한다. 새 빌드가 완전하면 한 트랜잭션에서 활성 빌드를 교체한다.
 
+색인용 문서와 검색 질의는 같은 승인 아티팩트의 백엔드 로컬 CPU 인코더를 사용한다. E5의 고정 후보는 `nlpai-lab/KURE-v1` / `8b418a58414668e75532ed045c22d9ca018ae2b2` / 1024차원이다. 이 값이 운영 색인에 적용됐다는 뜻은 아니다. 리비전을 바꿀 때는 새 빌드를 완성한 뒤 활성 빌드와 질의 인코더를 함께 전환한다. 모델·리비전·차원이 어긋나는 동안에는 개인화 검색 오류를 반환한다.
+
 청크 항목은 id, chunk_no, content, coverage, embedding을 받는다. coverage는 노드 범위와 같은 형식이며 같은 텍스트 버전·화자·역할·날짜의 인접 범위만 한 청크에 담는다. content는 그 범위를 이어 붙인 실제 텍스트와 같아야 한다. 모델·차원이 다른 벡터, 영벡터, 변경된 청크 ID 재사용을 거부한다. vector 인자는 PostgREST에 "[1,0]"처럼 보낸다.
 
 reflection은 확정·화자 확인 전이면 none, 현재 색인과 프로필 양쪽이 같은 스냅샷을 반영했으면 reflected다. 나머지는 현재 작업·빌드의 실패 여부에 따라 failed 또는 pending이다. 기록 저장이나 GPU HTTP 200만으로 reflected를 만들지 않는다.
@@ -100,6 +102,8 @@ reflection은 확정·화자 확인 전이면 none, 현재 색인과 프로필 �
 ## 대화 호출과 결과 저장
 
 read_persona_context는 같은 원본 스탬프의 활성 인덱스와 현재 프로필을 함께 읽는다. 임베딩 모델·리비전·차원을 확인하고 근거는 1~10개 한도에서 반환한다. 결과의 chunk ID, 역할, 원본·확정본 ID, coverage를 AI 요청을 조립할 때까지 보존한다.
+
+백엔드는 이 RPC에 질문 원문 대신 검증된 모델 ID·리비전과 L2 정규화 벡터를 보낸다. 검색 한도 10과 최소 유사도 0.5는 유지한다.
 
 LLM 시도는 기존 start_chat_stage_v2로 먼저 등록한다. 그 뒤 context의 snapshot·build·profile ID를 bind_persona_chat_turn으로 연결하고, AI를 호출하기 직전에 check_persona_chat_turn을 호출한다. 성공 답변은 finish_persona_chat_turn으로 저장한다. 기존 완료 RPC로 호출해도 새 턴 가드가 같은 입력의 유효성을 검사한다. 입력 연결 행이 정리된 뒤에도 턴의 결속 표식이 남아 오래된 결과 저장을 차단한다.
 

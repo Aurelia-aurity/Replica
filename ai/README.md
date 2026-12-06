@@ -95,6 +95,8 @@ python3 -m unittest discover -s ai/tests -p 'test_profile_*.py' -v
 
 기존 Python 3.12.15 CPU 환경에서 실제 로컬 모델을 실행했습니다. 설치된 sentence-transformers 5.1.2, transformers 4.57.1, torch 2.7.1, numpy 2.2.6을 사용했습니다. 합성 문서·질의 입력에서 유한하고 정규화된 벡터, 반복 질의의 일치, 원문 구간 복원, 긴 입력의 한도 내 분할, 초과 질의 거부와 네트워크 연결 없음이 확인됐습니다. 실행한 로컬 디렉터리의 필수 런타임 파일 9개는 지정 공개 버전의 파일 해시와 대조해 일치했습니다. 여기에는 2.27 GB `model.safetensors` 가중치 파일도 포함됩니다. 그래도 반환 provenance는 `actual_revision=None`, `identity_status=unverified_local_directory`로 남으므로 일반적인 디렉터리 신원 검증이나 전체 저장소 검증으로 볼 수 없습니다. 검색 품질·임계값·용량·DB 연동도 확인하지 않았습니다.
 
+백엔드 검색과 향후 E4 색인 작업은 같은 `LocalEncoder`를 사용합니다. [백엔드 설정](../backend/README.md)의 승인 목록과 로컬 파일을 대조한 뒤에만 리비전을 확인된 값으로 반환합니다. `LocalEncoder`를 직접 호출할 때의 미검증 출처 표시는 그대로입니다. GPU 생성 서버에는 임베딩 요청을 보내지 않습니다.
+
 집중 단위 검사는 저장소 루트에서 실행합니다.
 
 ```bash
