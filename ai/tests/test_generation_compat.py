@@ -14,7 +14,10 @@ import persona_contract
 from inference import Inference, Request
 from inference_service import Service
 from persona_adapter import PersonaInference, PersonaPostprocessError
+from profile_adapter import ProfileConfig
+from server_test_support import call, serving
 from startup_warmup import persona_fixture
+from test_profile_contract import analyze, merge, profile
 
 
 @pytest.fixture
@@ -80,21 +83,8 @@ def runtime(monkeypatch: pytest.MonkeyPatch):
     return engine, model, torch, adversarial
 
 
-@pytest.fixture
-def persona_token_lists(runtime, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The legacy persona adapter's own tokenizer call is not part of this port.
-    # Keep real tokenization but isolate generation from that separate default.
-    engine, _, _, _ = runtime
-    tokenize = engine.tokenizer.apply_chat_template
-
-    def list_default(messages, *, return_dict=False, **kwargs):
-        return tokenize(messages, return_dict=return_dict, **kwargs)
-
-    monkeypatch.setattr(engine.tokenizer, "apply_chat_template", list_default)
-
-
 @pytest.mark.parametrize(("evidence", "input_tokens"), [(0, 667), (3, 1149), (10, 2272)])
-def test_real_generation_uses_request_policy(runtime, persona_token_lists, monkeypatch,
+def test_real_generation_uses_request_policy(runtime, monkeypatch,
                                              evidence: int, input_tokens: int) -> None:
     engine, model, _, adversarial = runtime
     adapter = PersonaInference(engine, "Qwen/Qwen3-8B")
@@ -130,10 +120,11 @@ def test_real_generation_uses_request_policy(runtime, persona_token_lists, monke
     assert len(forwards) == 160
 
 
-def test_controlled_json_makes_persona_warmup_ready(runtime, persona_token_lists,
-                                                   monkeypatch) -> None:
+def test_controlled_json_makes_persona_warmup_ready(runtime, monkeypatch) -> None:
     engine, model, _, _ = runtime
     completed = []
+    forwards = []
+    model.register_forward_pre_hook(lambda *_: forwards.append(None))
     real_generate = model.generate
 
     def controlled(**kwargs):
@@ -162,8 +153,47 @@ def test_controlled_json_makes_persona_warmup_ready(runtime, persona_token_lists
     service.start_loading(lambda: engine, persona_model_name="Qwen/Qwen3-8B")
     service.loader.join(10)
     assert not service.loader.is_alive()
-    assert service.ready.is_set()
+    assert forwards and service.ready.is_set(), (len(forwards), service.ready.is_set())
     assert completed == [667, 1149, 2272]
+
+
+@pytest.mark.parametrize(("task", "payload"), [("analyze", analyze()), ("merge", merge())])
+def test_profile_first_request_after_warmup_runs_real_generation(
+    runtime, monkeypatch, task: str, payload: dict,
+) -> None:
+    engine, model, _, _ = runtime
+    forwards = []
+    model.register_forward_pre_hook(lambda *_: forwards.append(None))
+    real_generate = model.generate
+    tokenizer = engine.tokenizer
+    response = profile()
+    tail = (*tokenizer.encode(json.dumps(response, ensure_ascii=False), add_special_tokens=False),
+            tokenizer.eos_token_id)
+
+    def controlled(**kwargs):
+        start = kwargs["input_ids"].shape[-1]
+
+        def force_json(input_ids, scores):
+            index = input_ids.shape[-1] - start
+            if 0 <= index < len(tail):
+                scores.fill_(float("-inf"))
+                scores[:, tail[index]] = 0
+            return scores
+
+        return real_generate(**kwargs, logits_processor=[force_json])
+
+    monkeypatch.setattr(model, "generate", controlled)
+    service = Service(profile_config=ProfileConfig("Qwen/Qwen3-8B", 256))
+    service.start_loading(lambda: engine)
+    service.loader.join(10)
+    assert not service.loader.is_alive()
+    with serving(service) as port:
+        assert call(port, method="GET", path="/readyz") == (200, {"ready": True})
+        startup_forwards = len(forwards)
+        status, body = call(port, payload, path=f"/v1/persona-profiles/{task}")
+    assert status == 200 and len(forwards) > startup_forwards, (
+        status, len(forwards) - startup_forwards)
+    assert body["profile_content"] == response
 
 
 def test_baseline_cli_generates_with_the_same_policy(runtime, monkeypatch) -> None:
