@@ -53,15 +53,12 @@ begin
     return to_jsonb(b.status);
   when 'append_index' then
     return to_jsonb(public.append_record_index_chunks(j.user_id,j.build_id,p_input->'chunks'));
-  when 'activate_index' then
-    b:=public.activate_record_index_build(j.user_id,j.build_id);
-    return to_jsonb(b.status);
   when 'fail_index' then
     b:=public.fail_record_index_build(j.user_id,j.build_id);
     return to_jsonb(b.status);
   when 'start_node' then
-    if not exists(select from public.record_index_builds where id=j.build_id and snapshot_id=j.snapshot_id and status='ready')
-    then raise exception 'Index not ready' using errcode='55000'; end if;
+    if not exists(select from public.record_index_builds where id=j.build_id and snapshot_id=j.snapshot_id and status='building')
+    then raise exception 'Index not building' using errcode='55000'; end if;
     -- There is no "probably unsent" state. Claiming a pending dispatch after
     -- a crash seals the old node as unknown; it NEVER grants another send.
     select * into n from public.profile_analysis_nodes where operation_id=j.operation_id and status='pending';
@@ -115,8 +112,9 @@ begin
     if j.publishing_root is null or j.publishing_root is distinct from (p_input->>'root_node_id')::uuid then
       raise exception 'Publication not reserved' using errcode='55000';
     end if;
-    if not exists(select from public.record_index_builds where id=j.build_id and snapshot_id=j.snapshot_id and status='ready')
-    then raise exception 'Index not ready' using errcode='55000'; end if;
+    -- Activation checks complete chunk coverage. Any later publication error
+    -- rolls back both activation and retirement of the former active build.
+    perform public.activate_record_index_build(j.user_id,j.build_id);
     skips:=replica_private.profile_inference_skips(j.operation_id,j.attempt,j.snapshot_id);
     if skips='[]'::jsonb then
       profile:=public.publish_analysis_profile(j.user_id,j.operation_id,j.attempt,j.publishing_root);

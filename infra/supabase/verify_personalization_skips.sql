@@ -47,7 +47,6 @@ begin
         'embedding','[1,0]'::jsonb,'coverage',ranges))));
     pos:=pos+1;
   end loop;
-  perform public.run_personalization_step(j.operation_id,1,'activate_index','{}');
   pos:=0;
   for unit in select value from jsonb_array_elements(snap->'manifest') loop
     ident:=gen_random_uuid();

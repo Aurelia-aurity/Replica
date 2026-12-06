@@ -48,13 +48,18 @@ begin
   snap:=public.run_personalization_step(j.operation_id,1,'snapshot',bind);
   perform public.run_personalization_step(j.operation_id,1,'start_index','{"model":"local","revision":"r1","dimensions":2}');
   begin
-    perform public.run_personalization_step(j.operation_id,1,'activate_index','{}');
-    raise exception 'Empty build activated';
-  exception when sqlstate '55000' then null; end;
+    perform public.run_personalization_step(j.operation_id,1,'reserve_publish',jsonb_build_object('root_node_id',node));
+    begin
+      perform public.run_personalization_step(j.operation_id,1,'publish',jsonb_build_object('root_node_id',node));
+      raise exception 'Empty build activated';
+    exception when sqlstate '55000' then
+      if sqlerrm<>'Build does not cover the snapshot exactly once' then raise; end if;
+    end;
+    raise exception 'Restore build before chunk append' using errcode='P1299';
+  exception when sqlstate 'P1299' then null; end;
   chunk:=jsonb_build_object('id',gen_random_uuid(),'content','abc','chunk_no',0,'embedding','[1,0]'::jsonb,
     'coverage',jsonb_build_array(jsonb_build_object('unit_id',snap->'manifest'->0->>'id','start',0,'end',3)));
   perform public.run_personalization_step(j.operation_id,1,'append_index',jsonb_build_object('chunks',jsonb_build_array(chunk)));
-  perform public.run_personalization_step(j.operation_id,1,'activate_index','{}');
   node_input:=jsonb_build_object('node_id',node,'request_id',req,'kind','analyze','ranges',chunk->'coverage','children','[]'::jsonb);
   if public.run_personalization_step(j.operation_id,1,'start_node',node_input)->'send'<>'true' then raise exception 'Missing dispatch'; end if;
   -- Each subtransaction begins just after approval, with its source still current.
@@ -164,6 +169,34 @@ begin
   perform public.finish_personalization_job(j.operation_id,2,'succeeded');
   result:=public.get_personalization_status(u,p);
   if result->>'profile_state'<>'ready' or result#>>'{analysis,status}'<>'succeeded' then raise exception 'Bad projection'; end if;
+  -- A prior usable pair exists for the same confirmed source stamp. Seed a
+  -- deliberate re-analysis to isolate build/activation behavior from enqueue policy.
+  declare old_context jsonb; refreshed jsonb; retry public.personalization_jobs;
+  begin
+    old_context:=public.read_persona_context(u,p,'local','r1','[1,0]'::extensions.vector,1,0);
+    insert into public.personalization_jobs(user_id,persona_id,operation_id,source_stamp,deadline,created_at)
+      values(u,p,gen_random_uuid(),j.source_stamp,until_at,clock_timestamp()+interval '1 second');
+    retry:=public.claim_personalization_job(60);
+    snap:=public.run_personalization_step(retry.operation_id,1,'snapshot',bind);
+    perform public.run_personalization_step(retry.operation_id,1,'start_index','{"model":"local","revision":"r1","dimensions":2}');
+    chunk:=jsonb_set(jsonb_set(chunk,'{id}',to_jsonb(gen_random_uuid())), '{coverage,0,unit_id}',snap->'manifest'->0->'id');
+    perform public.run_personalization_step(retry.operation_id,1,'append_index',jsonb_build_object('chunks',jsonb_build_array(chunk)));
+    node_input:=node_input||jsonb_build_object('ranges',chunk->'coverage','request_id',gen_random_uuid());
+    perform public.run_personalization_step(retry.operation_id,1,'start_node',node_input);
+    perform public.run_personalization_step(retry.operation_id,1,'begin_send',node_input);
+    perform public.run_personalization_step(retry.operation_id,1,'finish_node',node_input||
+      jsonb_build_object('status','failed','runtime',bind->'runtime','error_code','ai_failed'));
+    perform public.finish_personalization_job(retry.operation_id,1,'failed');
+    begin
+      refreshed:=public.read_persona_context(u,p,'local','r1','[1,0]'::extensions.vector,1,0);
+    exception when sqlstate '55000' then
+      raise exception 'Failed re-analysis lost the previously published chat context';
+    end;
+    if refreshed is distinct from old_context then raise exception 'Failed re-analysis changed chat context'; end if;
+    result:=public.get_personalization_status(u,p);
+    if result->>'profile_state' is distinct from 'ready' or result#>>'{analysis,status}' is distinct from 'failed'
+      then raise exception 'Usable prior profile masked the new analysis failure'; end if;
+  end;
   foreach fn in array array[
     'public.enqueue_personalization_job(uuid,uuid,uuid,timestamptz)'::regprocedure,
     'public.claim_personalization_job(integer)','public.renew_personalization_job(uuid,bigint,integer)',

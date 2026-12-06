@@ -120,7 +120,7 @@ def test_worker(monkeypatch, caplog, leaves, fault, status, sends):
                 c.model_id, c.intended_revision, c.intended_revision, "verified_local_manifest"), drafts)
 
     def stub(request):
-        assert "activate_index" in queue.events
+        assert "append_index" in queue.events and "activate_index" not in queue.events
         text = request.content.decode()
         assert "[이메일]" in text and "@example.test" not in text and "제공자만" not in text
         wire = json.loads(text)

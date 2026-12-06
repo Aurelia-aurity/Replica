@@ -30,7 +30,6 @@ async def prepare_index(job: Job, snapshot: Snapshot, encoder: RecordEncoder) ->
         raise EncoderBindingError
     try:
         await _append(job, snapshot, encoder)
-        await job.step("activate_index", {})
     except (EncodingError, QueryEncoderUnavailable, EncoderBindingError, ConflictError, ValidationError):
         # This write is itself fenced. An expired worker cannot fail a successor's build.
         await job.step("fail_index", {})
