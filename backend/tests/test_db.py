@@ -57,6 +57,8 @@ class FakeTransport:
         if path.endswith("records"):
             row["status"] = self.record_status
         if path.endswith("record_text_versions"):
+            if method == "GET" and params.get("offset", "0") != "0":
+                return Response(200, [])
             row["status"] = self.text_status
         if "expire_chat_stages" in path:
             return Response(200, 1)
@@ -243,10 +245,12 @@ class RepositoryTests(unittest.IsolatedAsyncioTestCase):
         await self.user.create_text_draft(R, revision=1, content="draft", text_version_id=V)
         self.assertEqual(self.transport.calls[-1]["body"]["persona_id"], P)
         await self.user.edit_text_draft(V, content="edited", expected_updated_at=TIME)
-        params = self.transport.calls[-1]["params"]
-        self.assertEqual(params["updated_at"], "eq." + TIME.isoformat())
-        self.assertEqual(params["status"], "eq.draft")
-        self.transport.text_status = "confirmed"
+        call = self.transport.calls[-1]
+        self.assertEqual(call["path"], "/rest/v1/rpc/edit_text_draft")
+        self.assertEqual(call["body"], {
+            "p_user_id": U1, "p_text_version_id": V, "p_content": "edited", "p_expected_updated_at": TIME.isoformat(),
+        })
+        self.transport.responses[("POST", call["path"])] = [Response(400, {"code": "55000"})]
         with self.assertRaises(ConflictError):
             await self.user.edit_text_draft(V, content="bad", expected_updated_at=TIME)
 

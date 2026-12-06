@@ -65,9 +65,11 @@ user_db = await db.for_user(access_token)
 | update_record_status | record_id: UUID, *, expected_status: str, status: str, error_code: str 또는 None=None | Row, 예상 상태와 일치할 때만 변경. deleting은 삭제 요청 함수만 사용 |
 | update_record_upload | record_id: UUID, *, expected_updated_at: datetime, status: uploading/uploaded, speakers: Mapping[str, str 또는 None], error_code: str 또는 None=None | Row, 업로드 확인 단계의 화자·상태·오류를 SQL RPC로 한 번에 저장. 기록이 uploading이고 수정 시각이 expected_updated_at과 같을 때만 저장하며 아니면 ConflictError. speakers는 target_speaker·provider_speaker의 부분 매핑(생략은 유지, None은 지움). error_code는 None 또는 speaker_required/speaker_not_found/speaker_not_allowed이며 uploaded로 바꿀 때는 None이어야 함 |
 | create_text_draft | record_id: UUID, *, revision: int, content: str, text_version_id: UUID 또는 None=None | Row, 양의 revision 초안 생성. 충돌 시 ConflictError |
-| get_text_version | text_version_id: UUID | Row |
+| get_text_version | text_version_id: UUID, *, include_content: bool = True | Row (본문이 필요 없는 상태 확인에는 `include_content=False`) |
 | list_text_versions | record_id: UUID | list[Row], revision 오름차순 |
-| edit_text_draft | text_version_id: UUID, *, content: str, expected_updated_at: datetime | Row, draft 및 예상 수정시각과 일치할 때만 편집 |
+| edit_text_draft | text_version_id: UUID, *, content: str, expected_updated_at: datetime | Row, 최신 draft 및 예상 수정시각과 일치할 때만 편집 |
+| confirm_current_record_text | text_version_id: Identifier, *, expected_updated_at: datetime, source: ProcessedText | Row, 최신 draft와 수정 시각을 잠금 아래 확인한 후 v2 확정 |
+| finish_record_processing | record_id: Identifier, *, expected_updated_at: datetime, result: ProcessedText \| FailedProcessing | Row, 최초 초안과 최종 기록 상태를 원자적으로 저장 |
 | get_personalization_input | persona_id: UUID | dict의 source_revision: int, sources: list[Row]. 현재 확정·ready 자료만 포함 |
 | get_current_style_profile | persona_id: UUID | Row 또는 None, ready 프로필만 |
 | save_record_chunks | text_version_id: UUID, *, embedding_model: str, chunks: Sequence[ChunkInput] | list[Row], 확정 자료의 chunk 일괄 INSERT. 1회 요청으로 원자적 저장 |
