@@ -3,7 +3,7 @@
 import re
 import sys
 from statistics import median
-from time import process_time
+from time import perf_counter, process_time
 
 import pytest
 
@@ -37,13 +37,13 @@ def test_long_normal_continuation_scales_with_input_size():
         continuation = (prose * width + b"x" * tail).decode()
         text = f"[A] [오전 9:00] 앞\n{continuation}\n[B] [오전 9:01] 끝"
         times = []
-        for _ in range(3):
-            start = process_time()
+        for _ in range(9):
+            start = perf_counter()
             first, second = utterance_units(text)
-            times.append(process_time() - start)
+            times.append(perf_counter() - start)
             assert (first["speaker"], first["end"], second["speaker"]) == ("A", text.rindex("\n"), "B")
         elapsed.append(median(times))
-    print(f"continuation CPU seconds (1/4/16 MiB): {elapsed}")
+    print(f"continuation wall seconds (1/4/16 MiB): {elapsed}")
     # Tolerate allocator/runner noise while rejecting substantial superlinear growth.
     assert all(large < small * 8 + 0.03 for small, large in zip(elapsed, elapsed[1:]))
 
