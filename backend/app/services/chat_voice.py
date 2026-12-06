@@ -64,6 +64,7 @@ async def _run(user_db, stt, llm, tts, session_id, turn_id, audio, filename, con
         result = await stages.run_llm_stage(user_db, llm, turn, transcript, expected=target.turn, with_audio=True)
         answer, finish_reason, model_name = result.text, result.finish_reason, result.model_name
         llm_ms, tts_status = result.llm_ms, None
+        evidence = result.evidence
     else:
         # 재사용하는 값이 응답 계약에 맞아야 외부 TTS에 넘길 수 있다.
         saved = validate_saved_reply(turn, llm.name, 0)
@@ -75,6 +76,7 @@ async def _run(user_db, stt, llm, tts, session_id, turn_id, audio, filename, con
         answer, finish_reason, model_name = completed.answer, completed.finish_reason, completed.model_name
         transcript, stt_ms = completed.transcript, completed.timings.stt_ms
         llm_ms, tts_status = completed.timings.llm_ms, turn.get("tts_status")
+        evidence = saved.evidence
 
     # 3) TTS: 실패해도 텍스트는 유지한다. 음성은 저장하지 않아 이미 끝난 턴은 다시 합성만 한다(DB는 그대로).
     if tts_status == "ready":
@@ -102,6 +104,7 @@ async def _run(user_db, stt, llm, tts, session_id, turn_id, audio, filename, con
         audio_format=speech.audio_format,
         tts_error=tts_error,
         timings=Timings(stt_ms=stt_ms, llm_ms=llm_ms, tts_ms=tts_ms, total_ms=total_ms),
+        evidence=evidence,
     )
 
 

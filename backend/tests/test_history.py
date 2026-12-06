@@ -16,6 +16,7 @@ SESSION_KEYS = {"id", "persona_id", "title", "ai_notice_ack_at", "created_at", "
 TURN_KEYS = {
     "turn_id", "turn_no", "input_mode", "question", "question_status", "answer", "answer_status", "tts_status",
     "is_ai_generated", "model_name", "finish_reason", "stt_ms", "llm_ms", "tts_ms", "total_ms", "error_message",
+    "evidence",
     "created_at",
 }
 INTERNAL = {"user_id", "request_hash", "audio_requested", "stt_attempt", "llm_attempt", "tts_attempt",
@@ -156,6 +157,7 @@ def test_turns_are_ascending_and_hide_internal_fields(client, fake_db):
         assert set(turn) == TURN_KEYS
         assert not INTERNAL & set(turn)
         assert turn["is_ai_generated"] is True and turn["finish_reason"] == "stop"
+        assert turn["evidence"] is None
         assert turn["input_mode"] == "text" and turn["answer_status"] == "done"
 
 

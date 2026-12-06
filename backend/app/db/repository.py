@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError as ModelValidationError
 
+from app.schemas.chat import ReplyEvidence
 from app.schemas.persona import PersonaPatch
 
 from .errors import (
@@ -774,7 +775,7 @@ class UserDatabase:
     async def finish_persona_chat_turn(self, turn_id: Identifier, *, request_id: Identifier, attempt: int,
                                        ok: bool, text: str | None = None, elapsed_ms: int | None = None,
                                        error_code: str | None = None, total_ms: int | None = None,
-                                       finish_reason: str | None = None) -> Row:
+                                       finish_reason: str | None = None, evidence: ReplyEvidence | None = None) -> Row:
         if (type(ok) is not bool or finish_reason not in (None, "stop", "length")
                 or (not ok and finish_reason is not None)):
             raise ValidationError()
@@ -782,8 +783,12 @@ class UserDatabase:
             raise ValidationError()
         if ok:
             _text(text)
-        return self._owned_one(await self._rpc("finish_persona_chat_turn", p_turn_id=_id(turn_id),
+        if evidence is not None and not ok:
+            raise ValidationError()
+        rpc = "finish_persona_chat_turn" if evidence is None else "finish_persona_chat_turn_with_evidence"
+        extra = {} if evidence is None else {"p_evidence": evidence.model_dump(mode="json")}
+        return self._owned_one(await self._rpc(rpc, p_turn_id=_id(turn_id),
             p_request_id=_id(request_id), p_attempt=_integer(attempt, minimum=1), p_ok=ok, p_text=text,
             p_ms=None if elapsed_ms is None else _integer(elapsed_ms), p_error_code=error_code,
-            p_total_ms=None if total_ms is None else _integer(total_ms), p_finish_reason=finish_reason),
+             p_total_ms=None if total_ms is None else _integer(total_ms), p_finish_reason=finish_reason, **extra),
             empty_error=EmptyWriteResult)

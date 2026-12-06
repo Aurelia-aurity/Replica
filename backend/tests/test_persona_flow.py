@@ -59,6 +59,7 @@ class PersonaDB(FakeUserDB):
                           "speaker_role": "persona", "content": MARKER, "speaker": "보내면 안 되는 메타데이터"}],
         }
         self.fault = ""
+        self.record_lookups: list[str] = []
         self.events: list[str] = []
         self.binding: tuple[str, int, str] | None = None
 
@@ -67,6 +68,11 @@ class PersonaDB(FakeUserDB):
         if self.fault == "permission":
             raise db.PermissionDeniedError(code="42501")
         return None if self.fault == "not-ready" else self.profile
+
+    async def get_record(self, record_id: str) -> dict:
+        self.record_lookups.append(record_id)
+        return {"persona_id": self.persona_id, "status": "ready",
+                "original_name": "합성 기록.txt", "created_at": "2026-10-06T00:00:00+00:00"}
 
     async def read_persona_context(self, persona_id: str, **query: str | int | float | tuple[float, ...]) -> dict:
         assert persona_id == self.persona_id
@@ -99,7 +105,10 @@ class PersonaDB(FakeUserDB):
             self.turns[str(turn_id)].update(
                 llm_attempt=attempt + 1, llm_request_id=new_id(), answer_status="done", answer="새 시도의 답변",
             )
+        evidence = kwargs.pop("evidence", None)
         result = await self.finish_chat_stage(turn_id, "llm", request_id=request_id, attempt=attempt, ok=ok, **kwargs)
+        if evidence is not None:
+            self.turns[str(turn_id)]["evidence"] = result["evidence"] = evidence.model_dump(mode="json")
         self.events.append("save" if ok else "fail")
         if ok and self.fault == "save-unknown":
             raise db.DatabaseUnavailableError(outcome_unknown=True)
@@ -116,6 +125,7 @@ class Stub:
     invalid: str = ""
     wire_marker: str | None = None
     body_received: Event = field(default_factory=Event)
+    cite: bool = True
 
 
 @pytest.fixture
@@ -139,7 +149,7 @@ def ai_stub() -> Iterator[Stub]:
                      "ai_generated": True, "context": {"used_history_turns": len(body["history"]), "dropped_history_turns": 0}}
             if self.path == PERSONA_PATH:
                 reply["applied_profile"] = {key: body["style_profile"][key] for key in ("id", "version", "source_revision")}
-                reply["evidence_used"] = [x["chunk_id"] for x in body["evidence"]]
+                reply["evidence_used"] = [x["chunk_id"] for x in body["evidence"][:1]] if stub.cite else []
                 reply["model_name"] = "different-model"
             match stub.invalid:
                 case "id":
@@ -239,8 +249,32 @@ def test_voice_uses_same_persona_path(flow, ai_stub):
     assert response.status_code == 200, response.text
     assert response.json()["tts_status"] == "ready" and response.json()["answer"] == ANSWER
     assert response.json()["transcript"] == MARKER
+    assert response.json()["evidence"] == {
+        "status": "available", "items": [
+            {"file_name": "합성 기록.txt", "date": "2026-10-06", "excerpt": "[이메일]"}],
+    }
     assert [path for path, *_ in ai_stub.calls] == [PERSONA_PATH]
     assert json.loads(ai_stub.calls[0][1])["message"] == "[이메일]"
+
+
+@pytest.mark.parametrize("cite", [True, False])
+def test_persona_evidence_survives_text_retry_and_history(flow, ai_stub, cite):
+    client, store = flow
+    ai_stub.cite = cite
+    cited = store.context["evidence"][0]
+    store.context["evidence"].append({**cited, "chunk_id": new_id(), "record_id": new_id(),
+                                      "content": "인용되지 않은 근거"})
+    initial = send(flow, turn_id := new_id())
+    repeated = send(flow, turn_id)
+    history = client.get(f"/sessions/{store.session_id}/turns")
+    assert initial.status_code == repeated.status_code == history.status_code == 200
+    expected = ({"status": "available", "items": [
+        {"file_name": "합성 기록.txt", "date": "2026-10-06", "excerpt": "[이메일]"}]}
+        if cite else {"status": "none", "items": []})
+    assert initial.json()["evidence"] == repeated.json()["evidence"] == expected
+    assert next(row for row in history.json()["items"] if row["turn_id"] == turn_id)["evidence"] == expected
+    assert store.record_lookups == ([cited["record_id"]] if cite else [])
+    assert len(ai_stub.calls) == 1
 
 
 @pytest.mark.parametrize(("field", "updated"), [("provider_address", None), ("display_name", "새 이름")])

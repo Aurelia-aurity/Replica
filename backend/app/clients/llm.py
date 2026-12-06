@@ -65,6 +65,7 @@ _NULL_ID_ALLOWED = {"INVALID_REQUEST", "SERVICE_UNAUTHENTICATED", "SERVICE_FORBI
 class LLMResult:
     text: str
     finish_reason: str  # "stop" 또는 "length" (둘 다 성공)
+    evidence_used: tuple[str, ...] = ()
 
 
 class LLMClient(Protocol):
@@ -194,7 +195,7 @@ class RemoteLLMClient:
             raise _protocol_error(request.request_id, "persona evidence mismatch")
         if reply.model_name != self.name:
             logger.warning("AI 모델 이름이 설정과 다릅니다 request_id=%s", request.request_id)
-        return LLMResult(reply.message, reply.finish_reason)
+        return LLMResult(reply.message, reply.finish_reason, reply.evidence_used)
 
     async def _post(self, path: str, request_id: str, body: bytes) -> httpx.Response:
         """재시도 없이 하나의 HTTP 교환만 수행한다."""
