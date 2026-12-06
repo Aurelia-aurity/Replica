@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from hashlib import sha256
@@ -213,6 +214,66 @@ def test_manifest_rejects_unapproved_file_types_and_nested_extras(
 
     with pytest.raises(ArtifactMismatch):
         manifest.verify(root)
+
+
+@pytest.mark.parametrize("kind", [
+    pytest.param("fifo", marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO unavailable")),
+    "directory",
+])
+def test_approval_manifest_must_be_regular_file(tmp_path: Path, kind: Literal["fifo", "directory"]) -> None:
+    manifest = tmp_path / "approved.json"
+    match kind:
+        case "fifo":
+            os.mkfifo(manifest)
+        case "directory":
+            manifest.mkdir()
+        case unreachable:
+            assert_never(unreachable)
+
+    with pytest.raises(ArtifactMismatch):
+        EncoderManifest.read(manifest)
+
+
+def test_approval_manifest_replaced_after_lstat_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest, substitute = tmp_path / "approved.json", tmp_path / "substitute.json"
+    for path, revision in ((manifest, REVISION), (substitute, "0" * 40)):
+        path.write_text(json.dumps({"model_id": MODEL, "revision": revision,
+                                    "files": {"modules.json": "0" * 64}}), encoding="utf-8")
+    real_open = os.open
+
+    def replace_then_open(path: str, flags: int, *args: int) -> int:
+        os.replace(substitute, manifest)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", replace_then_open)
+    with pytest.raises(ArtifactMismatch):
+        EncoderManifest.read(manifest)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction")
+def test_junction_to_hash_matching_outside_folder_fails_closed(sdk, tmp_path: Path) -> None:
+    model, loads, configured = sdk
+    root, manifest = configured.query_encoder_model_dir, configured.query_encoder_manifest
+    assert root is not None and manifest is not None
+    external, junction = tmp_path / "outside", root / "tokenizer"
+    external.mkdir()
+    (external / "vocab.txt").write_bytes(b"synthetic vocab")
+    approved = json.loads(manifest.read_text(encoding="utf-8"))
+    approved["files"]["tokenizer/vocab.txt"] = sha256(b"synthetic vocab").hexdigest()
+    manifest.write_text(json.dumps(approved), encoding="utf-8")
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(external), str(junction))
+    except AttributeError:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(external)], check=True)
+    adapter = get_query_encoder()
+    assert adapter is not None
+
+    with pytest.raises(QueryEncoderUnavailable, match="^$"):
+        run(adapter.encode, "합성 질문")
+    assert loads == [] and model.seen == []
 
 
 def test_unreadable_weights_fail_once_across_concurrent_query_and_records(
