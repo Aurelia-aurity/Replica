@@ -57,3 +57,32 @@ def test_invalid_record_logs_no_filename(listing, monkeypatch, caplog):
     assert any(r.name == "app.core.errors" for r in caplog.records)
     assert all(marker not in text for text in (
         str(errors[0]), repr(errors[0]), "".join(traceback.format_exception(errors[0])), caplog.text))
+
+
+def test_record_list_omits_record_deleted_during_reflection_lookup(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.db import NotFoundError
+
+    keep, deleted = (str(uuid4()) for _ in range(2))
+    common = {"persona_id": str(uuid4()), "kind": "text", "original_name": "fixture.txt",
+              "mime_type": "text/plain", "status": "ready", "created_at": "2026-01-01T00:00:00Z",
+              "updated_at": "2026-01-01T00:00:00Z"}
+    records = {identifier: {**common, "id": identifier} for identifier in (deleted, keep)}
+
+    class Records:
+        async def list_records(self, **page):
+            listed = list(records.values())
+            del records[deleted]
+            return listed
+
+        async def get_record_reflection(self, record_id):
+            if record_id not in records:
+                raise NotFoundError(code="P0002")
+            return "reflected"
+
+    monkeypatch.setitem(app.dependency_overrides, get_user_db, Records)
+    with TestClient(app) as client:
+        response = client.get("/records")
+    assert response.status_code == 200
+    assert [(row["id"], row["reflection_status"]) for row in response.json()["items"]] == [(keep, "reflected")]

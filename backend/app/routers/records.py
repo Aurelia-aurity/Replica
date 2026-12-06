@@ -68,7 +68,14 @@ async def list_records(
     user_db: db.UserDatabase = Depends(get_user_db),
 ):
     rows = await user_db.list_records(persona_id=persona_id, limit=limit, offset=offset)
-    return {"items": [await _public(row, user_db) for row in rows], "limit": limit, "offset": offset}
+    items: list[RecordOut] = []
+    for row in rows:
+        try:
+            items.append(await _public(row, user_db))
+        except db.NotFoundError:
+            # Reflection lookup can race with deletion after the list query.
+            continue
+    return {"items": items, "limit": limit, "offset": offset}
 
 
 @router.get("/{record_id}", response_model=RecordOut, summary="기록 상세")
