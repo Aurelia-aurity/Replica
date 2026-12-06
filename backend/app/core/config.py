@@ -5,6 +5,7 @@ API 키 같은 비밀값은 .env에만 두고 저장소에 올리지 않는다(N
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr
@@ -31,6 +32,8 @@ class Settings(BaseSettings):
     # DB에 기록하는 답변 모델 라벨. 서비스 모델은 Qwen/Qwen3-8B다(2026-11-10 PM 결정, #107).
     # 배포 때 GPU 서버의 REPLICA_MODEL_ID와 같은 값으로 맞춘다. 코드·.env.example·README의 기본값은 같아야 한다(#65).
     llm_model_name: str = "Qwen/Qwen3-8B"
+    query_encoder_model_dir: Path | None = None
+    query_encoder_manifest: Path | None = None
     stt_provider: str = "mock"
     tts_provider: str = "mock"
     # STT_PROVIDER·TTS_PROVIDER=elevenlabs일 때만 쓴다. 키는 .env에만 둔다.

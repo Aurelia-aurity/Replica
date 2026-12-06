@@ -119,7 +119,7 @@ class ChunkDraft:
 class EncodingProvenance:
     intended_model: str
     intended_revision: str
-    actual_revision: None = None
+    actual_revision: str | None = None
     identity_status: str = "unverified_local_directory"
     representation: str = "immutable-float32-rows-l2"
     purpose: str = "offline-local-candidate"
