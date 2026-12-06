@@ -5,12 +5,14 @@
 """
 
 import os
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
 from fastapi import Header
 
 from app import db
+from app.core.config import get_settings
 
 ENV_FILE = Path(".env")  # core/config.py(pydantic-settings)가 읽는 파일과 같은 위치(실행 폴더)
 
@@ -28,7 +30,7 @@ def load_db_settings() -> db.Settings:
 @lru_cache
 def get_database() -> db.Database:
     try:
-        return db.Database(load_db_settings())
+        return db.Database(replace(load_db_settings(), record_upload_max_bytes=get_settings().max_upload_mb * 1024 * 1024))
     except db.ValidationError:
         # SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY가 없거나 잘못된 서버 설정 문제다.
         raise RuntimeError("Supabase 환경변수 설정을 확인하세요.") from None

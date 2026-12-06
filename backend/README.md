@@ -7,6 +7,9 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 
 ## 현재 상태
 
+- 기록 음성 전사는 E3에서 모의 전사만 사용합니다. 채팅의 `STT_PROVIDER` 설정과 무관하며 전사 인터페이스에는 원본 파일명 대신 중립 이름을 전달합니다. 실제 기록 전사를 켜기 전에는 전송 직전 유효 동의·삭제 상태 재검사, 영속 작업 선점, 결과 불명 시 자동 재발송 금지, 파일 크기·음성 길이·응답 크기·비용 제한이 필요합니다.
+- **운영 배포 전 조건(이번에는 미구현):** 대용량 전사 목록 조회와 업로드 처리에 프로세스 단위 동시성 상한을 두고 병렬 부하를 검증합니다. 기록 STT는 별도 기본 비활성 설정·운영 환경의 모의 전사 차단, 사용자·기록별 호출량과 시간 한도, 다중 프로세스 중복 방지, 429 등 일시 오류의 재시도 정책이 필요합니다. 화자 분리가 없으면 통화 전체가 대화 상대 발화로 처리된다는 안내와 공급자 처리 약관·#74 마스킹 범위도 운영 전에 합의해야 합니다.
+
 - **텍스트 대화 흐름(`/chat/text`)** 은 명세(`../contracts/app-backend`)의 로그인·DB 연동 형식으로 구현했습니다. 로그인한 사용자의
   대화방에 턴을 저장하고, AI를 한 번 호출하고, 결과를 저장합니다. 같은 `turn_id`로 다시 보내면 끝난 답변은 저장된 결과를 돌려줍니다.
 - 대화 상대(`/personas`)와 대화방 생성(`/sessions`)도 같은 방식으로 동작합니다.
@@ -96,8 +99,11 @@ Swagger(`/docs`)에서 요청·응답 형식을 확인하고 직접 호출해 �
 | `GET /sessions/{id}/turns` | `after_turn_no`, `limit` (로그인 필요) | `{items, after_turn_no, limit}` (`turn_no` 오름차순, 턴 객체) |
 | `DELETE /sessions/{id}` | (로그인 필요) | 204. 대화방과 그 턴의 DB 행만 삭제 |
 | `POST /records` | JSON `{persona_id, kind, original_name, mime_type, size_bytes, consent_at, consent_version, target_speaker?, provider_speaker?, record_id?}` (로그인 필요) | 기록 객체 + 서명 업로드 정보 `upload` (201, 같은 `record_id`·같은 본문의 재예약은 200이며 원본이 이미 Storage에 있으면 `upload`는 `null`). 서명 주소는 비공개 Storage 버킷 `replica-records`로 발급함(버킷은 있음. #120의 직접 호출과 DB 담당의 개발 환경 확인(2026-11-24, #128 코멘트)으로 서명 발급·`PUT`·정보 조회·읽기, 백엔드가 발급한 주소로 올려 `/uploaded` 200, 음성 `Range` 206을 확인함. 재예약(`upload: null`)·화자 확인 재시도·다른 화자 409는 2026-11-28 DB 담당이 `16099d9`로 개발 환경에서 다시 확인함. 만료된 서명 주소의 응답은 아직 확인 전(#120)) |
-| `POST /records/{id}/uploaded` | 선택 JSON `{target_speaker?, provider_speaker?}` (로그인 필요) | 기록 객체. Storage의 원본 존재·크기와 카카오톡 화자 선택을 확인한 뒤 `uploaded`로 바꿈. 이미 처리된 기록은 200(저장된 확정 화자와 다른 값을 보내면 409) |
+| `POST /records/{id}/uploaded` | 선택 JSON `{target_speaker?, provider_speaker?}` (로그인 필요) | 원본과 화자를 검증하고 최초 전사를 처리. TXT는 자동 확정, 음성은 STT 초안. 기록 객체(`ready`·`failed` 또는 동시 요청 처리 중 `uploaded`) |
 | `GET /records`, `GET /records/{id}` | `persona_id`, `limit`, `offset` (로그인 필요) | 목록 `{items, limit, offset}` / 기록 객체 (삭제 중인 기록은 제외) |
+| `GET /records/{id}/text-versions` | (로그인 필요) | `{items}` (`revision` 오름차순) |
+| `PATCH /text-versions/{id}` | JSON `{content, expected_updated_at}` (로그인 필요) | 수정된 초안 |
+| `POST /text-versions/{id}/confirm` | 본문 없음, 필수 `X-Expected-Updated-At` (로그인 필요) | 확정 버전. 시각 누락·불일치 또는 중복 확정은 409 |
 | `POST /chat/text` | JSON `{session_id, turn_id, message}` (로그인 필요) | `{turn_id, answer, is_ai_generated, finish_reason, model_name, timings}` |
 | `POST /chat/voice` | multipart `file`(녹음), `session_id`, `turn_id` (로그인 필요) | `{turn_id, transcript, answer, is_ai_generated, finish_reason, model_name, tts_status, audio_base64, audio_format, tts_error, timings}` |
 | `POST /chat/turns/{turn_id}/tts` | (로그인 필요) 답변이 끝난 턴 | `{turn_id, tts_status, audio_base64, audio_format, timings}` / 합성 중인 턴은 409, 완료된 턴은 DB 변경 없이 다시 합성 |

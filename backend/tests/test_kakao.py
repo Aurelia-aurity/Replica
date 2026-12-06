@@ -106,6 +106,14 @@ def test_a_single_message_without_the_full_header_is_still_plain_text():
     assert analyze_text(("일기\n저장한 날짜 : 오늘\n2023년 2월 28일 오후 7:51, 엄마 : 안녕\n").encode()) == PLAIN  # 제목 줄이 없음
     late = ("\n" * 5 + PC_HEADER + "2023년 2월 28일 오후 7:51, 엄마 : 안녕\n").encode()  # 앞쪽 5줄 밖의 머리글은 보지 않음
     assert analyze_text(late) == PLAIN
+    assert analyze_text(PC_HEADER.replace("저장한 날짜 :", "저장한 날짜").encode()
+                        + "[엄마] [오후 3:12] 안녕\n".encode()) == PLAIN
+
+
+def test_saved_date_header_only_requires_the_prefix():
+    text = PC_HEADER.replace("2026년 11월 23일 오후 6:19", "금요일") + "[엄마] [오후 3:12] 안녕\n"
+    result = analyze_text(text.encode())
+    assert (result.kakao, result.speakers, result.messages) == (True, ["엄마"], 1)
 
 
 @pytest.mark.parametrize("data", [
