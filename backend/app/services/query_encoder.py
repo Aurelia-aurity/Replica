@@ -65,8 +65,7 @@ class LocalQueryEncoder:
             import record_encoding
 
             root = self._model_dir.resolve(strict=True)
-            manifest_path = manifest_path.resolve(strict=True)
-            if manifest_path.is_relative_to(root):
+            if manifest_path.resolve(strict=True).is_relative_to(root):
                 return None
             candidate_path = Path(record_encoding.__file__).resolve().parents[1] / "configs/encoding-candidate.json"
             candidate = record_encoding.read_candidate(candidate_path)

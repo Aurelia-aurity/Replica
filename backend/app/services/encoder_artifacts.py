@@ -2,10 +2,12 @@
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import file_digest
 from pathlib import Path
-from stat import S_ISDIR, S_ISREG
-from typing import Annotated, Final, TypeVar
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISREG
+from typing import Annotated, BinaryIO, Final, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -32,6 +34,27 @@ def _open_artifact(path: str, flags: int) -> int:
     return os.open(path, flags | _ARTIFACT_OPEN_FLAGS)
 
 
+def _is_reparse_point(info: os.stat_result) -> bool:
+    return bool(
+        getattr(info, "st_reparse_tag", 0)
+        or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+@contextmanager
+def _open_regular(path: Path, expected: os.stat_result) -> Iterator[tuple[BinaryIO, int]]:
+    """Yield the read stream and size only for the checked regular file."""
+    if not S_ISREG(expected.st_mode):
+        raise ArtifactMismatch
+    with open(path, "rb", opener=_open_artifact) as stream:
+        opened = os.fstat(stream.fileno())
+        if not S_ISREG(opened.st_mode) or _is_reparse_point(opened) or (
+            opened.st_ino, opened.st_dev, opened.st_size
+        ) != (expected.st_ino, expected.st_dev, expected.st_size):
+            raise ArtifactMismatch
+        yield stream, opened.st_size
+
+
 class EncoderManifest(BaseModel):
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", hide_input_in_errors=True)
 
@@ -45,8 +68,11 @@ class EncoderManifest(BaseModel):
     @classmethod
     def read(cls, path: Path) -> "EncoderManifest":
         """Read a bounded approval file and validate every JSON object."""
-        with path.open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size > _MAX_MANIFEST_BYTES:
+        expected = path.lstat()
+        if _is_reparse_point(expected):
+            raise ArtifactMismatch
+        with _open_regular(path, expected) as (stream, size):
+            if size > _MAX_MANIFEST_BYTES:
                 raise ArtifactMismatch
             raw = stream.read(_MAX_MANIFEST_BYTES + 1)
             if len(raw) > _MAX_MANIFEST_BYTES:
@@ -60,18 +86,15 @@ class EncoderManifest(BaseModel):
         while directories:
             for path in directories.pop().iterdir():
                 expected = path.lstat()
+                if _is_reparse_point(expected):
+                    raise ArtifactMismatch
                 if S_ISDIR(expected.st_mode):
                     directories.append(path)
                     continue
                 name = path.relative_to(root).as_posix()
-                if not S_ISREG(expected.st_mode) or name not in remaining:
+                if name not in remaining:
                     raise ArtifactMismatch
-                with open(path, "rb", opener=_open_artifact) as stream:
-                    opened = os.fstat(stream.fileno())
-                    if not S_ISREG(opened.st_mode) or (
-                        opened.st_ino, opened.st_dev, opened.st_size
-                    ) != (expected.st_ino, expected.st_dev, expected.st_size):
-                        raise ArtifactMismatch
+                with _open_regular(path, expected) as (stream, _):
                     if file_digest(stream, "sha256").hexdigest() != self.files[name]:
                         raise ArtifactMismatch
                 remaining.remove(name)
