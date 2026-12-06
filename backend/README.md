@@ -21,13 +21,62 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 ### 개인화 대화 오프라인 검증 (#137)
 
 - 텍스트 질문과 음성 전사문은 같은 개인화 경로를 사용합니다. 현재 게시 프로필이 없다고 확인되면 기존 기본 답변 경로를 유지합니다. 프로필 조회 오류나 `read_persona_context`의 상태 충돌을 기본 답변으로 대체하지 않습니다.
-- 개인화 검색을 쓰려면 `app.services.query_encoder.get_query_encoder`에 로컬 `QueryEncoder` 구현을 연결해야 합니다. 활성 색인과 같은 모델 ID·리비전·차원의 벡터를 준비하세요. 기본 구현은 연결하지 않은 상태로 두며, 개인화 검색이 필요한 요청에 외부 임베딩 서비스나 0벡터를 대신 사용하지 않습니다.
+- 개인화 검색은 아래 로컬 CPU 인코더를 설정해야 사용할 수 있습니다. 설정이 없거나 모델과 색인이 맞지 않으면 개인화 검색 오류를 반환합니다. 외부 임베딩 서비스나 0벡터로 대체하지 않습니다.
 - 검색 단계에서는 로컬 인코더만 질문 원문을 처리하며, DB 검색 RPC에는 질문 원문 대신 임베딩 벡터를 보냅니다.
 - 검증에는 가짜 DB·로컬 인코더와 `127.0.0.1` AI 스텁을 사용했습니다. 빈 임시 디렉터리에서 기존 테스트 환경의 Python으로 `-B -m pytest -q -p no:cacheprovider`와 `tests/test_persona_flow.py`, `tests/test_persona_llm.py`, `tests/test_chat_persona_readiness.py`의 절대 경로를 지정합니다.
 - `LLM_TIMEOUT_SECONDS=15`는 E2E용 백엔드 대기 설정입니다. 실제 AI의 `--deadline-seconds 10`은 별도 서버 설정이며 이 오프라인 검증에서는 실제 모델을 실행하지 않았습니다. 백엔드 기본값은 그대로입니다.
 - 아직 개인화에 결속되지 않은 턴은 마지막 프로필 조회와 기본 답변 POST 사이에 프로필이 게시되면 마스킹된 기본 답변 요청을 보낼 수 있습니다. 이 요청이 성공하면 기본 답변을 저장해 앱에 돌려줍니다.
 - `check_persona_chat_turn`과 개인화 POST 사이에 스냅샷이 무효화되면, 방금 무효화된 스냅샷의 마스킹된 근거와 프로필이 한 번 전송될 수 있습니다. 이 POST의 수신처와 필드는 정상 요청과 같습니다. 마스킹된 질문·이력과 계약상 마스킹하지 않는 `display_name`·`provider_address`도 함께 전송됩니다. 이 경우 `finish_persona_chat_turn`은 답변 저장을 막습니다. 프로필 게시와 발송 승인을 같은 DB 잠금 아래에서 순서화하는 RPC는 DB 담당자의 후속 과제입니다.
 - 개인화 POST 직전에 이름과 호칭을 사용자 범위에서 다시 읽어 변경이 감지되면 전송을 막습니다. 마지막 조회 이후에 바뀐 값은 같은 발송 경합으로 한 번 전송될 수 있으며, 이름·호칭 변경만으로는 현재 DB의 저장 가드가 작동하지 않습니다.
+
+#### 로컬 CPU 인코더 설정 (`Refs #137`)
+
+- `QUERY_ENCODER_MODEL_DIR`에 읽기 전용 모델 디렉터리의 절대 경로를, `QUERY_ENCODER_MANIFEST`에 그 디렉터리 밖에 둔 승인 목록 JSON의 절대 경로를 지정합니다. 모델 디렉터리를 지정하지 않으면 기본적으로 꺼져 있습니다.
+- 승인 목록의 키는 `model_id`, `revision`, `files`입니다. `files`는 디렉터리 안의 모든 파일에 대해 `/`로 구분한 상대 경로와 소문자 SHA-256 해시를 매핑한 객체입니다. 목록은 신뢰할 수 있는 출처의 고정 리비전과 대조해 별도로 승인해야 합니다. 검증할 디렉터리에서 즉석으로 만든 목록은 출처를 증명하지 않습니다. 하위 심볼릭 링크, 누락·추가 파일, 해시 불일치를 거부합니다. 검증 이후에도 모델과 목록을 변경하지 마세요.
+- 기존 `ai/requirements-encoding.txt`의 선택 실행 환경에 백엔드 의존성도 있어야 합니다. 실행 환경의 `PYTHONPATH`에 `ai/src`의 절대 경로를 추가하고 같은 `ai/` 아래 `configs/encoding-candidate.json`을 둡니다. 기본 Docker 이미지는 모델·AI 소스·선택 실행 환경을 포함하지 않습니다. 컨테이너에서 활성화하려면 이미 준비된 선택 실행 환경과 동일한 `ai/src`·`ai/configs` 디렉터리 구성이 필요합니다.
+- 쿼리와 문서는 같은 `LocalEncoder`를 사용합니다. 프로세스에서 처음 사용할 때 이벤트 루프 밖에서 검증·로딩하며, CPU 작업은 한 번에 하나씩 실행합니다. 초기화 실패는 재시작 전까지 유지합니다. `get_query_encoder().encode_records`는 E4가 쓸 문서 청크·벡터·검증된 출처를 반환하며 저장하거나 색인을 활성화하지 않습니다.
+
+**승인 목록 생성·검토 절차(제안).** AI 담당자가 `nlpai-lab/KURE-v1`의 고정 리비전 `8b418a58414668e75532ed045c22d9ca018ae2b2`를 신뢰할 수 있는 원본 자료와 대조하고, 그 출처에서 확인한 일반 파일만 담은 읽기 전용 사본을 `REFERENCE_MODEL_DIR`로 지정합니다. 배포 담당자는 별도로 준비한 배포용 사본을 `STAGED_MODEL_DIR`로 지정합니다. 두 변수에는 절대 경로를 넣고, 모델 디렉터리 밖의 빈 작업 폴더에서 다음 명령을 실행합니다.
+
+```sh
+make_manifest() {
+  python3.12 -I -B - "$1" <<'PY'
+import json
+import sys
+from hashlib import file_digest
+from pathlib import Path
+from stat import S_ISREG
+
+root = Path(sys.argv[1]).resolve(strict=True)
+files = {}
+
+def fail(error: OSError) -> None:
+    raise error
+
+for directory, _, names in root.walk(on_error=fail):
+    for name in names:
+        path = directory / name
+        if not S_ISREG(path.lstat().st_mode):
+            raise SystemExit("Expected regular files only")
+        with path.open("rb") as stream:
+            files[path.relative_to(root).as_posix()] = file_digest(stream, "sha256").hexdigest()
+if not files:
+    raise SystemExit("Empty model directory")
+print(json.dumps({
+    "model_id": "nlpai-lab/KURE-v1",
+    "revision": "8b418a58414668e75532ed045c22d9ca018ae2b2",
+    "files": files,
+}, sort_keys=True, indent=2))
+PY
+}
+
+make_manifest "$REFERENCE_MODEL_DIR" > reference.json &&
+make_manifest "$STAGED_MODEL_DIR" > staged.json &&
+cmp reference.json staged.json &&
+shasum -a 256 reference.json
+```
+
+`cmp`가 통과했을 때만 AI 담당자가 원본 출처·리비전을 확인하고, 백엔드/인프라 배포 담당자가 동일한 파일 목록·해시를 검토해 승인합니다. 승인 기록에는 출처, 리비전, 확인·승인 담당자와 마지막 명령이 출력한 JSON의 SHA-256을 남깁니다. 배포 담당자가 승인된 `reference.json`을 변경하지 않고 읽기 전용으로 배치한 뒤 `QUERY_ENCODER_MANIFEST`에 그 절대 경로를 설정합니다. 배포 디렉터리 자체를 해시한 결과만으로는 승인하지 않습니다.
 
 ## 폴더 구조
 
