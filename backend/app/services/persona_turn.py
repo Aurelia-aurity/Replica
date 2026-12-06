@@ -11,7 +11,8 @@ from pydantic import ValidationError
 from app import db
 from app.clients.llm import PersonaLLM
 from app.core.errors import INTERNAL_MESSAGE, AppError
-from app.schemas.chat import EvidenceAvailable, EvidenceItem, EvidenceNone, ReplyEvidence
+from app.schemas.chat import EvidenceNone, StoredEvidenceAvailable, StoredEvidenceItem, StoredReplyEvidence
+from app.services.input_masking import mask_text
 from app.schemas.llm_persona import DEFAULT_MAX_NEW_TOKENS, PersonaRequest
 from app.services.persona_readiness import PersonaContext, confirm_persona_identity, source_changed
 from app.services.persona_request import PreparedPersonaRequest, payload_error, prepare_persona_request
@@ -71,14 +72,14 @@ async def reconcile_llm_save(
 
 
 async def reply_evidence(user_db: db.UserDatabase, prepared: PreparedPersonaRequest,
-                         used_ids: tuple[str, ...]) -> ReplyEvidence:
+                         used_ids: tuple[str, ...]) -> StoredReplyEvidence:
     """Resolve only cited chunks, using the same masked excerpt the model saw."""
     if not used_ids:
         return EvidenceNone()
     request = prepared.request
     sent = {item.chunk_id: item for item in request.evidence}
     records: dict[str, db.Row] = {}
-    items: list[EvidenceItem] = []
+    items: list[StoredEvidenceItem] = []
     for chunk_id in used_ids:
         cited = sent[chunk_id]
         if cited.record_id not in records:
@@ -87,10 +88,10 @@ async def reply_evidence(user_db: db.UserDatabase, prepared: PreparedPersonaRequ
                 raise source_changed()
             records[cited.record_id] = record
         record = records[cited.record_id]
-        items.append(EvidenceItem(file_name=record["original_name"],
+        items.append(StoredEvidenceItem(record_id=UUID(cited.record_id), file_name=mask_text(record["original_name"]),
                                   date=datetime.fromisoformat(record["created_at"]).date(),
                                   excerpt=cited.content))
-    return EvidenceAvailable(items=tuple(items))
+    return StoredEvidenceAvailable(items=tuple(items))
 
 
 async def run_persona_turn(

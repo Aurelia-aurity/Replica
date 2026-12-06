@@ -31,12 +31,24 @@ class EvidenceAvailable(BaseModel):
     items: tuple[EvidenceItem, ...] = Field(min_length=1, max_length=10)
 
 
+class StoredEvidenceItem(EvidenceItem, frozen=True):
+    record_id: UUID
+
+
+class StoredEvidenceAvailable(BaseModel, frozen=True):
+    status: Literal["available"] = "available"
+    items: tuple[StoredEvidenceItem, ...] = Field(min_length=1, max_length=10)
+
+
 class EvidenceNone(BaseModel):
     status: Literal["none"] = "none"
     items: tuple[()] = ()
 
 
 ReplyEvidence = Annotated[EvidenceAvailable | EvidenceNone, Field(discriminator="status")]
+
+
+StoredReplyEvidence = Annotated[StoredEvidenceAvailable | EvidenceNone, Field(discriminator="status")]
 
 
 class ChatTurn(BaseModel):

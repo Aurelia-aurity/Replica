@@ -60,6 +60,8 @@ class PersonaDB(FakeUserDB):
         }
         self.fault = ""
         self.record_lookups: list[str] = []
+        self.record_status = "ready"
+        self.record_name = "합성 기록.txt"
         self.events: list[str] = []
         self.binding: tuple[str, int, str] | None = None
 
@@ -69,10 +71,12 @@ class PersonaDB(FakeUserDB):
             raise db.PermissionDeniedError(code="42501")
         return None if self.fault == "not-ready" else self.profile
 
-    async def get_record(self, record_id: str) -> dict:
-        self.record_lookups.append(record_id)
-        return {"persona_id": self.persona_id, "status": "ready",
-                "original_name": "합성 기록.txt", "created_at": "2026-10-06T00:00:00+00:00"}
+    async def get_record(self, record_id: str | UUID) -> dict:
+        self.record_lookups.append(str(record_id))
+        if self.record_status == "missing":
+            raise db.NotFoundError()
+        return {"persona_id": self.persona_id, "status": self.record_status,
+                "original_name": self.record_name, "created_at": "2026-10-06T00:00:00+00:00"}
 
     async def read_persona_context(self, persona_id: str, **query: str | int | float | tuple[float, ...]) -> dict:
         assert persona_id == self.persona_id
@@ -273,8 +277,41 @@ def test_persona_evidence_survives_text_retry_and_history(flow, ai_stub, cite):
         if cite else {"status": "none", "items": []})
     assert initial.json()["evidence"] == repeated.json()["evidence"] == expected
     assert next(row for row in history.json()["items"] if row["turn_id"] == turn_id)["evidence"] == expected
-    assert store.record_lookups == ([cited["record_id"]] if cite else [])
+    assert store.record_lookups == ([cited["record_id"]] * 2 if cite else [])
     assert len(ai_stub.calls) == 1
+
+
+@pytest.mark.parametrize("status", ["deleting", "missing"])
+def test_history_omits_saved_excerpt_when_cited_record_is_unavailable(flow, ai_stub, status):
+    client, store = flow
+    turn_id = new_id()
+    assert send(flow, turn_id).json()["evidence"]["status"] == "available"
+    store.record_status = status
+
+    history = client.get(f"/sessions/{store.session_id}/turns")
+
+    assert history.status_code == 200
+    assert next(row for row in history.json()["items"] if row["turn_id"] == turn_id)["evidence"] == {
+        "status": "none", "items": [],
+    }
+
+
+def test_personal_identifiers_masked_in_first_reply_saved_evidence_and_history(flow, ai_stub):
+    client, store = flow
+    identifiers = "receipt＠example.invalid 010-0000-0001"
+    store.record_name = f"{identifiers} 기록.txt"
+    cited = store.context["evidence"][0]
+    cited["content"] = f"{identifiers} 합성 발화"
+    turn_id = new_id()
+
+    initial = send(flow, turn_id)
+    history = client.get(f"/sessions/{store.session_id}/turns")
+
+    assert initial.status_code == history.status_code == 200
+    expected = {"file_name": "[이메일] [전화번호] 기록.txt", "date": "2026-10-06", "excerpt": "[이메일] [전화번호] 합성 발화"}
+    assert initial.json()["evidence"]["items"] == [expected]
+    assert store.turns[turn_id]["evidence"]["items"] == [{**expected, "record_id": cited["record_id"]}]
+    assert next(row for row in history.json()["items"] if row["turn_id"] == turn_id)["evidence"]["items"] == [expected]
 
 
 @pytest.mark.parametrize(("field", "updated"), [("provider_address", None), ("display_name", "새 이름")])

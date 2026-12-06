@@ -186,7 +186,10 @@ def test_empty_success_write_recovers_only_same_saved_attempt(
     if state == "done":
         assert response.json()["answer"] == store.turns[turn_id]["answer"]
         if persona:
-            assert response.json()["evidence"] == store.turns[turn_id]["evidence"]
+            stored = store.turns[turn_id]["evidence"]
+            assert response.json()["evidence"] == {**stored, "items": [
+                {key: value for key, value in item.items() if key != "record_id"} for item in stored["items"]
+            ]}
     else:
         assert response.json()["error"]["code"] == "INTERNAL_ERROR"
     assert MARKER not in response.text and MARKER not in caplog.text

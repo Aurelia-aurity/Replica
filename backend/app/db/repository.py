@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 from pydantic import ValidationError as ModelValidationError
 
-from app.schemas.chat import ReplyEvidence
+from app.schemas.chat import StoredReplyEvidence
 from app.schemas.persona import PersonaPatch
 
 from .errors import (
@@ -775,7 +775,7 @@ class UserDatabase:
     async def finish_persona_chat_turn(self, turn_id: Identifier, *, request_id: Identifier, attempt: int,
                                        ok: bool, text: str | None = None, elapsed_ms: int | None = None,
                                        error_code: str | None = None, total_ms: int | None = None,
-                                       finish_reason: str | None = None, evidence: ReplyEvidence | None = None) -> Row:
+                                       finish_reason: str | None = None, evidence: StoredReplyEvidence | None = None) -> Row:
         if (type(ok) is not bool or finish_reason not in (None, "stop", "length")
                 or (not ok and finish_reason is not None)):
             raise ValidationError()
