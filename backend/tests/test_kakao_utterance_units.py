@@ -3,7 +3,7 @@
 import re
 import sys
 from statistics import median
-from time import perf_counter, process_time
+from time import perf_counter
 
 import pytest
 
@@ -196,14 +196,14 @@ def test_repeated_name_tokens_are_classified_in_linear_time() -> None:
             line = _token_line(token, tail, size)
             text = f"[A] [오전 9:00] 앞\n{line}\n[B] [오전 9:01] 끝"
             times = []
-            for _ in range(5):
-                start = process_time()
+            for _ in range(9):
+                start = perf_counter()
                 units = utterance_units(text)
-                times.append(process_time() - start)
+                times.append(perf_counter() - start)
             assert [text[u["start"]:u["end"]] for u in units] == ["앞" if notice else f"앞\n{line}", "끝"]
             elapsed.append(median(times))
         small, large = elapsed
-        print(f"{token!r}+{tail!r} CPU seconds (256 KiB/1 MiB): {elapsed}")
+        print(f"{token!r}+{tail!r} wall seconds (256 KiB/1 MiB): {elapsed}")
         # 4배 입력에 8배까지 허용한다. 이차 이상 증가는 1 MiB에서 절대 상한을 크게 넘는다.
         assert large <= small * 8 + 0.02 and large < 1.0
 
