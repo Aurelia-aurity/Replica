@@ -25,6 +25,14 @@ class Settings(BaseSettings):
 
     # 외부 연동 방식. 값만 바꿔 mock ↔ 실제 구현을 교체한다(NFR-05).
     llm_mode: Literal["mock", "remote"] = "mock"
+    # None keeps enqueue disabled until a deployment selects its queue deadline.
+    profile_job_timeout_seconds: int | None = Field(default=None, gt=0, le=86400)
+    profile_server_url: str | None = None
+    profile_server_token: SecretStr | None = None
+    profile_tokenizer_dir: Path | None = None
+    profile_request_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    profile_worker_lease_seconds: int = Field(default=180, gt=0)
+    profile_max_calls: int = Field(default=256, gt=0)
     # LLM_MODE=remote일 때만 쓴다. 시간 제한 수치는 GPU 측정과 합의 전이라 기본값을 두지 않는다.
     llm_server_url: str | None = None
     llm_server_token: SecretStr | None = None  # AI 서버의 REPLICA_SERVICE_TOKEN과 같은 값. 설정하면 Bearer로 보낸다.

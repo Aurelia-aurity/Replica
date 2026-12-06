@@ -51,8 +51,8 @@
 | POST | [`/records/{record_id}/text-versions`](#a-textver-create) | 새 텍스트 초안 만들기 | 제안 | 고도화 1 · #10 |
 | PATCH | [`/text-versions/{text_version_id}`](#a-textver-edit) | 전사문 수정 | 제안 | 고도화 1 · #10 |
 | POST | [`/text-versions/{text_version_id}/confirm`](#a-textver-confirm) | 전사문 확정 | 제안 | 고도화 1·2 · #10 |
-| GET | [`/personas/{persona_id}/style-profile`](#a-profile) | 현재 말투 프로필·분석 상태 조회 | 제안 | 고도화 1 · #10, #113 |
-| POST | [`/personas/{persona_id}/style-profile/analysis`](#a-analysis) | 말투 프로필 분석 시작·재요청 | 제안 | 고도화 1 · #113 |
+| GET | [`/personas/{persona_id}/style-profile`](#a-profile) | 현재 말투 프로필·분석 상태 조회 | 로컬 구현 | 고도화 1 · #10, #113 |
+| POST | [`/personas/{persona_id}/style-profile/analysis`](#a-analysis) | 말투 프로필 분석 접수·재요청 | 로컬 구현(기본 비활성) | 고도화 1 · #113 |
 | DELETE | [`/records/{record_id}`](#a-record-del) | 기록 삭제 요청 | 제안 | 고도화 2 · #11, #123 |
 | DELETE | [`/personas/{persona_id}`](#a-persona-del) | 대화 상대 삭제 요청 | 제안 | 고도화 2 · #123 |
 | GET | [`/deletion-jobs · /deletion-jobs/{job_id}`](#a-jobs) | 삭제 진행·부분 실패 확인 | 제안 | 고도화 2 · #11, #123 |
@@ -938,15 +938,15 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 
 <a id="a-profile"></a>
 
-#### `GET /personas/{persona_id}/style-profile` (제안) — 현재 말투 프로필·분석 상태 조회
+#### `GET /personas/{persona_id}/style-profile` — 현재 말투 프로필·분석 상태 조회
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #10, #113 |
-| 내부 호출 | DB `get_current_style_profile(persona_id)` (`ready` 프로필만) + 분석 작업 상태(DB 담당과 확정) |
+| 내부 호출 | DB `get_personalization_status` (최신 스탬프의 프로필과 큐 상태를 함께 조회) |
 
-기록을 확정하면 서버가 색인과 프로필 분석을 자동으로 이어서 수행합니다. 앱은 이 API로 결과와 진행 상태를 확인합니다.
+기록 확정 뒤 분석은 별도 요청으로 접수합니다. 앱은 이 API로 결과와 진행 상태를 확인합니다.
 
 ##### 요청
 
@@ -968,24 +968,25 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 | 필드 | 형식 | 설명 |
 |---|---|---|
 | operation_id | uuid | 분석 작업 id |
-| attempt | integer | (제안) 같은 자료에 대한 시도 번호(1부터). 서버가 올리며 앱은 보내지 않음 |
+| attempt | integer \| null | DB가 페르소나별로 올리는 시도 번호(1부터). 스냅샷을 잡기 전에는 `null`이며 앱은 보내지 않음 |
 | status | string | `running` · `succeeded` · `failed` · `unknown` (게시 결과를 알 수 없음) |
 | error_code | string \| null | 실패 시 안전한 코드(예: `insufficient_input`, `source_changed`, `ai_failed`). 질문·기록·예외 원문은 넣지 않음 |
 | started_at, updated_at | datetime | 시작·갱신 시각 |
+| skips | array | 비어 있으면 생략 없음. 각 항목은 `stage`, `node_id`, `request_id`, `label`, `http_status`, `utterances`(`utterance_id`, `record_id`)를 담음 |
 
 실패나 `unknown` 뒤에 서버가 분석을 자동으로 다시 시작하지 않습니다. 사용자가 다시 요청할 때만 아래 API로 시작합니다.
 
 <a id="a-analysis"></a>
 
-#### `POST /personas/{persona_id}/style-profile/analysis` (제안) — 말투 프로필 분석 시작·재요청
+#### `POST /personas/{persona_id}/style-profile/analysis` — 말투 프로필 분석 접수·재요청
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #113 |
-| 내부 호출 | 분석 작업 생성(DB 담당과 확정) → AI 분석·통합 호출 → `publish_style_profile` |
+| 내부 호출 | 인증된 소유자로 `enqueue_personalization_job` 호출. HTTP 요청은 AI를 호출하지 않음. 서버에 `PROFILE_JOB_TIMEOUT_SECONDS`가 없으면 503 `ANALYSIS_UNAVAILABLE` |
 
-기록을 확정하면 서버가 분석을 자동으로 시작하므로 앱이 처음에 호출할 필요는 없습니다. 이 API는 실패·`unknown`·자료 개정 충돌 뒤에 사용자가 다시 요청할 때 씁니다. 색인이 실패한 기록(`reflection_status=failed`)도 이 API로 다시 요청하면 서버가 색인부터 다시 시작합니다. 색인·프로필의 세부 하위 상태는 #112에서 정합니다.
+기록을 확정한 뒤 이 API로 분석을 접수합니다. 실패하거나 자료가 바뀌면 이 API에서 다시 요청할 수 있습니다. 색인이 실패한 기록(`reflection_status=failed`)도 이 API로 다시 요청하면 서버가 색인부터 다시 시작합니다. 색인·프로필의 세부 하위 상태는 #112에서 정합니다.
 
 ##### 요청 (JSON)
 
@@ -993,7 +994,7 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 |---|---|---|---|---|
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | persona_id | path | uuid | 필수 | 대화 상대 id |
-| operation_id | body | uuid | 선택 | 앱이 미리 만든 작업 id. 같은 id로 다시 보내면(응답 유실 등) 새 시도 없이 그 작업의 현재 상태를 돌려줌. 실패한 작업을 사용자가 다시 요청하는 수동 재시도에서는 이 값을 비우거나 새 값으로 보냄 |
+| operation_id | body | uuid | 선택 | 같은 id는 기존 작업 조회다. 생략하면 현재 자료에 작업이 없을 때만 최초 접수하고, 있으면 실패·결과 불명을 포함해 기존 작업을 반환한다. 비용이 다시 드는 수동 재시도에는 앱에서 만든 새 id가 필요하다. |
 
 ##### 응답
 
@@ -1010,15 +1011,17 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 |---|---|
 | 같은 `operation_id`로 다시 요청(응답 유실 등) | 새 작업·시도 없이 그 작업의 현재 분석 상태를 200으로 돌려줌. 이미 `succeeded`여도 같음 |
 | 다른 요청인데 `running` 작업이 있음 | 새로 만들지 않고 그 작업의 상태를 200으로 돌려줌 |
-| 마지막 작업이 `failed`이고 자료(`data_revision`)가 같음 | 사용자 수동 재시도. 서버가 같은 작업의 `attempt`를 1 올려 새 시도를 시작하고 202 |
+| 마지막 작업이 `failed`이고 자료(`source_stamp`)가 같음 | 새 `operation_id`로 수동 요청하면 새 작업을 접수하고 202. 스냅샷을 잡으면 페르소나의 다음 `attempt`를 부여 |
 | 마지막 작업이 `unknown` | 서버가 먼저 저장된 게시 결과를 확인. 게시됐으면 `succeeded`로 200, 새 시도 없음. 확인되지 않으면 새 시도를 만들지 않고 `unknown` 그대로 200(확인 대기). 이전 시도의 미게시·실패가 확인된 뒤에만 새 `attempt`를 시작 |
-| 마지막 작업이 `succeeded`이거나 자료 `data_revision`이 바뀜 | 새 작업(`attempt` 1)을 시작하고 202. 이전 작업의 게시 권한은 폐기 |
+| 같은 스탬프에서 이미 성공 / 자료 스탬프 변경 | 같은 스탬프면 기존 성공을 200으로 반환. 새 스탬프는 새 작업을 접수하고 이전 스탬프의 게시를 거절 |
 
 `attempt`는 백엔드가 올리고 앱은 보내지 않습니다. 서버가 분석을 자동으로 다시 시작하지 않습니다. 백엔드 내부 규칙은 `contracts/backend-ai/api-spec.md`의 분석 작업·시도 설명을 따릅니다.
 
 <a id="a-record-del"></a>
 
 #### `DELETE /records/{record_id}` (제안) — 기록 삭제 요청
+
+개인화 분석에서 삭제·동의 철회와 각 발송 시작은 같은 페르소나에서 순서가 정해진다. 삭제·철회가 먼저 커밋되면 준비 승인만 받은 요청이나 `429` 뒤 재시도는 보내지 않는다. 그 전에 DB에서 이미 `in_flight`로 전환된 한 요청은 삭제 요청 뒤에도 AI에 도착하거나 완료될 수 있다. 삭제 응답은 외부 요청의 취소를 보장하지 않는다. 바뀐 자료로 이전 결과를 게시할 수 없다. 파생 사본의 물리적 정리는 #123의 별도 완료 조건이다.
 
 | 항목 | 내용 |
 |---|---|
@@ -1063,6 +1066,8 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 <a id="a-persona-del"></a>
 
 #### `DELETE /personas/{persona_id}` (제안) — 대화 상대 삭제 요청
+
+분석 요청의 경계는 `DELETE /records/{record_id}`와 같다. 삭제가 먼저 커밋되면 새 발송과 재시도를 막는다. 이미 `in_flight`인 한 요청은 도착할 수 있지만 그 결과는 게시하지 않는다.
 
 | 항목 | 내용 |
 |---|---|
@@ -1184,6 +1189,8 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 <a id="a-account-del"></a>
 
 #### `DELETE /account` (제안) — 계정 전체 삭제 요청
+
+계정에 속한 페르소나에도 `DELETE /records/{record_id}`의 `in_flight` 규칙을 적용한다. 삭제보다 먼저 발송을 시작한 한 요청의 취소를 보장하지 않으며, 이후 새 발송·재시도·게시는 허용하지 않는다.
 
 | 항목 | 내용 |
 |---|---|

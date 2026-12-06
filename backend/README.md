@@ -235,3 +235,11 @@ API 키 등 비밀 값은 `.env`에만 기록하고 커밋하지 않습니다.
 - DB 테스트만 실행: `python -m unittest discover -s tests -p "test_db*.py" -v`. 전체 백엔드 테스트는 `pytest`이며 `PYTHONPATH=.:tests`는 필요하지 않습니다.
 - 테스트는 저장소의 `contracts/`, `docs/`, `infra/supabase/`도 읽어 함수 계약·사용법·SQL 인자를 대조합니다. `backend/`만 복사한 환경에서는 전체 검사가 실행되지 않으며, 이 문서나 명세·SQL을 수정할 때도 백엔드 테스트를 실행해야 합니다.
 - 실제 읽기 검사는 `REPLICA_DB_LIVE_TEST=1`일 때만, 합성 계정 생성·정리는 `REPLICA_DB_MUTATING_TEST=1`일 때만 실행합니다. 기본 테스트와 CI는 둘 다 비활성입니다. 쓰기 시험은 통합 인계 문서의 동의·정리 절차를 따릅니다.
+
+## 말투 프로필 분석 작업자 (#137)
+
+`PROFILE_JOB_TIMEOUT_SECONDS`를 지정하면 분석 요청을 접수합니다. 기록 확정만으로 작업을 등록하지 않습니다. 별도 프로세스가 `PYTHONPATH=../ai/src python -m app.workers.run_personalization`으로 큐를 한 번 확인합니다. 동시에 여러 요청을 보내지 않도록 작업자를 직렬로 실행합니다.
+
+작업자는 `PROFILE_SERVER_URL`(루프백), `PROFILE_SERVER_TOKEN`, `PROFILE_TOKENIZER_DIR`, `PROFILE_REQUEST_TIMEOUT_SECONDS`, 승인된 로컬 색인 모델 설정 및 Supabase 서비스 설정을 사용합니다. HTTP 대기 시간은 `PROFILE_WORKER_LEASE_SECONDS`보다 짧아야 합니다. `PROFILE_MAX_CALLS`는 작업당 발송 상한입니다. 작업자 토크나이저는 AI 서버에 설정한 모델 스냅샷과 같아야 합니다. 답변용 `LLM_SERVER_URL`과 별개입니다.
+
+작업자는 분석과 병합 각각에서 요청 ID가 일치하는 `500 INFERENCE_FAILED`만 최대 20%까지 건너뜁니다. 분석에 실패한 발화는 제외하고, 병합에 실패하면 왼쪽 결과만 유지합니다. 작업 상태에는 제외한 발화 ID와 고정 실패 라벨을 남기며, AI 오류 원문은 저장하지 않습니다.

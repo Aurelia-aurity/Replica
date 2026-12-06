@@ -142,3 +142,9 @@ result = await user.get_profile_analysis_result(
 ```
 
 2026-11-24 Python 함수 18개의 전송 인자·검증된 소유자 주입·화자 SQLSTATE 매핑을 포함해 백엔드 오프라인 시험 219개와 하위 검사 29개가 통과했다(실연결 선택 검사 8개는 기본 실행에서 제외). 별도로 `REPLICA_DB_MUTATING_TEST=1`을 설정하고 `python -m pytest -q tests/test_db_full_live.py`를 실행해 실제 개발 Supabase 대상 시험 2개가 통과했다. 기존 공개 함수 32개의 호환성과 새 함수 18개의 확정→스냅샷→분석·병합→게시→색인→대화 저장→원본 무효화를 확인했다. 각 시험은 임시 계정 2개와 합성 자료를 생성하고 종료 시 정리한다. 실행에는 로컬 `backend/.env`의 Supabase 설정이 필요하며 키·토큰은 출력하거나 커밋하지 않는다.
+
+## E4 작업 큐
+
+기존 수명주기와 기록 확정 SQL 뒤 `20261205190000_personalization_queue.sql`, `20261205190100_personalization_job_step.sql`, `20261205190200_personalization_status.sql`을 순서대로 적용한다. 서비스 역할만 큐와 단계 RPC에 접근한다. 임대 세대와 자료 스탬프를 각 발송 및 게시 트랜잭션에서 확인한다. 게시 예약을 회수하면 결과만 확인한다.
+
+부분 게시에서는 검증한 생략과 최종 프로필이 대상 범위를 중복 없이 설명해야 한다. `result`와 사용자 상태의 `skips`에는 발화 ID와 `INFERENCE_FAILED`만 기록하며 모델의 오류 메시지는 저장하지 않는다.

@@ -28,7 +28,9 @@
 
 예제의 전체 원문은 한 text_version_id의 네 발화다. 첫 잎은 0·1번 발화 전체, 두 번째 잎은 2·3번 발화 전체를 담당한다. 같은 text_version_id가 여러 잎에 나타나도 발화 범위가 겹치지 않으면 정상이다. 각 analyze 요청 내부에서 같은 text_version_id를 중복 항목으로 보내지는 않는다. 전체 범위 검사는 examples/10-snapshot-manifest.json과 같이 백엔드가 관리하며 이 파일은 GPU 요청이 아니다.
 
-GPU에는 매 호출의 request_id와 논리 노드 node_id를 따로 보낸다. merge.inputs에는 앞선 응답에서 검증한 node_id와 profile_content를 그대로 넣는다. 예제 JSON을 임의로 바꿔 실제 응답 대신 사용해서는 안 된다. GPU는 DB를 조회하지 않으며 snapshot_id만으로 숨은 기록을 읽지 않는다.
+GPU에는 매 호출의 request_id와 논리 노드 node_id를 따로 보낸다.
+
+E4는 승인된 로컬 색인을 게시한 뒤 대상 발화별 분석과 이진 병합을 직렬 실행한다. 전체 발화와 병합 프로필 배열을 마스킹하고, `v2` 프롬프트로 입력을 예산 계산한 뒤 32B에서 실행한다. `429`만 같은 노드로 한 차례 재시도한다. 상관 요청 ID로 확인한 `500 INFERENCE_FAILED`만 분석·병합 각각에서 최대 20%까지 제외한다. 다른 HTTP 오류 또는 연결 단절로는 작업을 계속하지 않는다. merge.inputs에는 앞선 응답에서 검증한 node_id와 profile_content를 그대로 넣는다. 예제 JSON을 임의로 바꿔 실제 응답 대신 사용해서는 안 된다. GPU는 DB를 조회하지 않으며 snapshot_id만으로 숨은 기록을 읽지 않는다.
 
 명세 저장에는 DB가 발급한 프로필 id·version을 사용한다. 이후 대화 예제의 프로필 ID는 합성 값이며 저장 성공을 뜻하지 않는다. 기존 publish_style_profile에는 작업/시도·전체 범위 원자적 검증을 위한 보완이 필요하다. 이 조건이 준비되기 전에는 안전한 갱신 구현 완료로 처리하지 않는다.
 
