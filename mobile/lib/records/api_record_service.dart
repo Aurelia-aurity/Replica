@@ -260,13 +260,17 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     if (latest.version?.id != version.id) {
       throw const BackendFailure(BackendFailureKind.generic, code: 'CONFLICT');
     }
-    if (latest.version!.status == 'confirmed') return latest.version!;
+    if (latest.version!.status == 'confirmed') {
+      if (latest.version!.content == version.content) return latest.version!;
+      throw const BackendFailure(BackendFailureKind.generic, code: 'CONFLICT');
+    }
     if (latest.version!.updatedAt != version.updatedAt) {
       throw const BackendFailure(BackendFailureKind.generic, code: 'CONFLICT');
     }
     final response = await _request(
       'POST',
       '/text-versions/${version.id}/confirm',
+      expectedUpdatedAt: version.updatedAt,
     );
     final confirmed = TextVersion.fromJson(
       jsonDecode(response.body) as Map<String, dynamic>,
@@ -285,6 +289,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     String path, {
     Map<String, String>? query,
     Map<String, Object?>? body,
+    DateTime? expectedUpdatedAt,
     bool allowNotFound = false,
   }) => _backend.run(() async {
     final headers = await auth.authorizationHeaders();
@@ -293,6 +298,11 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       queryParameters: query,
     );
     final request = http.Request(method, uri)..headers.addAll(headers);
+    if (expectedUpdatedAt != null) {
+      request.headers['X-Expected-Updated-At'] = expectedUpdatedAt
+          .toUtc()
+          .toIso8601String();
+    }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.body = jsonEncode(body);

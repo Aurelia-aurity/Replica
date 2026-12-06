@@ -286,3 +286,15 @@ class FullLiveTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConflictError):
             await a.read_persona_context(persona["id"], embedding_model="synthetic-encoder",
                 embedding_revision="r1", query_embedding=[1, 0])
+
+        audio = await a.reserve_record(persona["id"], kind="audio", original_name="synthetic.wav", mime_type="audio/wav",
+            size_bytes=10, consent_at=datetime.now(timezone.utc), consent_version="synthetic-v1")
+        uploaded = await a.update_record_status(audio["id"], expected_status="uploading", status="uploaded")
+        source = {"source_format": "audio", "content": "합성 전사", "units": [{"start": 0, "end": 5}]}
+        ready = await a.finish_record_processing(audio["id"],
+            expected_updated_at=datetime.fromisoformat(uploaded["updated_at"]), result=source)
+        self.assertEqual(ready["status"], "ready")
+        draft, = await a.list_text_versions(audio["id"])
+        done = await a.confirm_current_record_text(draft["id"],
+            expected_updated_at=datetime.fromisoformat(draft["updated_at"]), source=source)
+        self.assertEqual(done["status"], "confirmed")

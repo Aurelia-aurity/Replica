@@ -4,11 +4,41 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from app import db
+from app.db.record_text_types import FailedProcessing, ProcessedText
 
 
 class FakeRecordQueries:
     records: dict[str, dict]
     upload_updates: list[dict]
+
+    async def list_text_versions(self, record_id) -> list[db.Row]:
+        record = await self.get_record(record_id)
+        version = record.get("initial_text")
+        return [] if version is None else [dict(version)]
+
+    async def finish_record_processing(
+        self, record_id, *, expected_updated_at, result: ProcessedText | FailedProcessing,
+    ):
+        await self.get_record(record_id)
+        row = self.records[str(record_id)]
+        if row["status"] in ("ready", "failed"):
+            return dict(row)
+        if row["status"] != "uploaded" or datetime.fromisoformat(row["updated_at"]) != expected_updated_at:
+            raise db.ConflictError(code="55000")
+        if "error_code" in result:
+            row.update(status="failed", error_code=result["error_code"])
+        else:
+            text_format = result["source_format"]
+            row.update(status="ready", source_format=text_format)
+            confirmed = text_format != "audio"
+            row["initial_text"] = {
+                "id": str(uuid4()), "record_id": row["id"], "revision": 1,
+                "content": result["content"], "source_units": result["units"] if confirmed else None,
+                "status": "confirmed" if confirmed else "draft", "updated_at": row["updated_at"],
+                "confirmed_at": row["updated_at"] if confirmed else None,
+            }
+        self._touch(row)
+        return dict(row)
 
     # --- 기록 (infra redesign.sql의 records 규칙을 흉내) ---
     async def reserve_record(self, persona_id, *, kind, original_name, mime_type, size_bytes, consent_at,

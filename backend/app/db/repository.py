@@ -19,6 +19,7 @@ from .errors import (
     AuthenticationError, ConflictError, DatabaseError, DatabaseUnavailableError,
     EmptyWriteResult, NotFoundError, PermissionDeniedError, ValidationError,
 )
+from .record_text_types import REVIEW_TEXT_COLUMNS, TEXT_VERSION_STATE_COLUMNS, FailedProcessing, ProcessedText
 from .transport import Settings, Transport, UrllibTransport
 
 Row = dict[str, Any]
@@ -238,9 +239,10 @@ class UserDatabase:
             params={**conditions, "id": "eq." + _id(identifier), "user_id": "eq." + self._user_id},
             body=payload), empty_error=ConflictError)
 
-    async def _rpc(self, name: str, **params: Any) -> Any:
+    async def _rpc(self, name: str, *, select: str | None = None, **params: Any) -> Any:
         try:
             return await self._database._request("POST", "/rest/v1/rpc/" + name, server=True,
+                params=None if select is None else {"select": select},
                 body={**params, "p_user_id": self._user_id})
         except ValidationError as error:
             if name == "create_chat_turn" and error.code == "22023":
@@ -537,33 +539,45 @@ class UserDatabase:
         payload["persona_id"] = record["persona_id"]
         return await self._insert("record_text_versions", payload)
 
-    async def get_text_version(self, text_version_id: Identifier) -> Row:
-        return await self._get("record_text_versions", text_version_id)
+    async def get_text_version(self, text_version_id: Identifier, *, include_content: bool = True) -> Row:
+        return _one(await self._select("record_text_versions", id="eq." + _id(text_version_id), limit="1",
+            select=REVIEW_TEXT_COLUMNS if include_content else TEXT_VERSION_STATE_COLUMNS))
 
     async def list_text_versions(self, record_id: Identifier) -> list[Row]:
-        await self.get_record(record_id)
-        return await self._all("record_text_versions", record_id="eq." + _id(record_id), order="revision.asc")
+        record = await self.get_record(record_id)
+        if record.get("status") == "deleting":
+            raise NotFoundError()
+        return await self._all("record_text_versions", page_size=1, select=REVIEW_TEXT_COLUMNS,
+                               record_id="eq." + _id(record_id), order="revision.asc")
 
-    async def _all(self, table: str, **filters: str) -> list[Row]:
+    async def _all(self, table: str, *, page_size: int = 100, **filters: str) -> list[Row]:
         result: list[Row] = []
         while True:
-            page = await self._select(table, **filters, **_page(100, len(result)))
+            page = await self._select(table, **filters, **_page(page_size, len(result)))
             result.extend(page)
-            if len(page) < 100:
+            if len(page) < page_size:
                 return result
 
     async def edit_text_draft(self, text_version_id: Identifier, *, content: str,
                               expected_updated_at: datetime) -> Row:
-        text, timestamp = _text(content), _time(expected_updated_at)
-        version = await self.get_text_version(text_version_id)
-        if version["status"] != "draft":
-            raise ConflictError()
-        return await self._update("record_text_versions", text_version_id, {"content": text},
-                                  status="eq.draft", updated_at="eq." + timestamp)
+        return self._owned_one(await self._rpc("edit_text_draft", p_text_version_id=_id(text_version_id),
+            p_content=_text(content), p_expected_updated_at=_time(expected_updated_at)))
 
     async def confirm_record_text(self, text_version_id: Identifier) -> Row:
-        await self.get_text_version(text_version_id)
+        await self.get_text_version(text_version_id, include_content=False)
         return self._owned_one(await self._rpc("confirm_record_text", p_text_version_id=_id(text_version_id)))
+
+    async def confirm_current_record_text(self, text_version_id: Identifier, *,
+                                          expected_updated_at: datetime, source: ProcessedText) -> Row:
+        return self._owned_one(await self._rpc("confirm_current_record_text", select=REVIEW_TEXT_COLUMNS,
+            p_text_version_id=_id(text_version_id),
+            p_expected_updated_at=_time(expected_updated_at), p_source_format=source["source_format"],
+            p_units=source["units"], p_speaker_candidates=source.get("speaker_candidates")))
+
+    async def finish_record_processing(self, record_id: Identifier, *,
+                                       expected_updated_at: datetime, result: ProcessedText | FailedProcessing) -> Row:
+        return self._owned_one(await self._rpc("finish_record_processing", p_record_id=_id(record_id),
+            p_expected_updated_at=_time(expected_updated_at), p_result=result))
 
     async def get_personalization_input(self, persona_id: Identifier) -> Row:
         persona = await self.get_persona(persona_id)
@@ -611,7 +625,7 @@ class UserDatabase:
                 "embedding_dimensions": len(chunk.embedding)})
         if len(dimensions) != 1:
             raise ValidationError()
-        version = await self.get_text_version(tid)
+        version = await self.get_text_version(tid, include_content=False)
         record = await self.get_record(version["record_id"])
         if version["status"] != "confirmed" or record["status"] != "ready":
             raise ConflictError()
