@@ -341,3 +341,7 @@ python3 ai/scripts/smoke_baseline.py --help
 ```
 
 GPU 없는 테스트는 가짜 tokenizer·생성기와 실제 loopback HTTP를 사용합니다. 판정 순서, 계약 예제, ID 반환, 동시 수락, 연결 종료/504 뒤 슬롯 유지, 이력 축소, 빈 출력, length, 백그라운드 준비 상태와 합성 smoke 경로를 검사합니다. CUDA 동기화 호출 검사는 mock이며 실제 GPU 계산 종료를 측정한 것이 아닙니다. 위 테스트·구문·도움말과 학교 GPU smoke 1회 외에 지연 분포·품질·메모리 사용량·장시간 운영은 **미검증**입니다.
+
+## E4 프로필 서빙 (#137)
+
+분석·병합에는 `python src/server.py --mode profile-awq --model-path <로컬-모델-스냅샷> --port <포트> --deadline-seconds <초>`를 사용한다. 오프라인 환경 변수 `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `VLLM_NO_USAGE_STATS=1`을 설정한다. `Qwen/Qwen3-32B-AWQ`의 리비전은 `src/profile_model.py`에 명시한다. 모델과 토크나이저는 같은 스냅샷을 사용한다. 이 모드는 분석·병합만 제공하고 `v2`로 입력을 구성하며 `s3c` 정규화 뒤 출력을 검증한다. 대화 답변은 별도 `--mode persona`의 `Qwen/Qwen3-8B`를 유지한다.
