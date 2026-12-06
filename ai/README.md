@@ -272,7 +272,7 @@ cover auth ordering, private logs, shared slots and disconnect/504 recovery.
   ```
 
   이 절차는 아직 수행하지 않았습니다. 통합 배포에서는 준비 상태가 된 뒤 `/readyz`를 확인하고 허용된 합성 persona 요청을 보냅니다. 응답의 `model_name`이 설정한 모델 ID와 정확히 일치하는지도 확인합니다. 응답에는 revision이 없으므로 로컬 스냅샷에서 따로 검증해야 합니다. backend의 모델 불일치 경고는 해당 배포에 실제 구현된 내용을 확인해 점검합니다. 이 기준 브랜치에서 경고의 이름이나 구현을 전제하지 않습니다. 담당자 합의와 실 GPU/backend 배포 검증은 완료되지 않았습니다. 자동 재시도나 fallback은 없습니다.
-- HTTP 템플릿은 `enable_thinking=False`, 생성은 greedy(`do_sample=False`, 새 `GenerationConfig`, `use_model_defaults=False`)입니다. CLI의 `enable_thinking`은 선택적 설정이며, 이 필드가 없는 기존 CLI 설정은 기존 템플릿 호출을 유지합니다.
+- 기본 응답 HTTP 템플릿은 `enable_thinking=False`, `return_dict=False`로 토큰 ID 목록을 반환합니다. HTTP와 CLI는 요청별 `GenerationConfig`로 greedy 생성(`do_sample=False`)을 유지하며, 체크포인트 기본값은 BOS·EOS·PAD·decoder-start 토큰에 한해 폴백으로 사용합니다. CLI의 `enable_thinking`은 선택적 설정입니다.
 - 요청은 `Content-Type: application/json`인 비압축 UTF-8 JSON이며, `Content-Length`가 필요합니다. 압축·chunked 전송은 지원하지 않고 400으로 거부합니다. 모든 요청에 `request_id`, `message`, `history`, `max_new_tokens`가 필요하며 임의 필드는 거부합니다.
 - 판정 순서는 원시 바이트 413 → 서비스 인증 401/403 → 파싱·구조·타입·UUID·범위·공백·미정의 필드 400 → 파싱된 문자·이력 쌍 수 413 → 모델 준비 503 → 축소 후 문맥 422 → 원자적 수락 409/429입니다. 원시 본문은 262144바이트, 각 텍스트는 16000 Unicode code point, 이력은 20쌍, 출력 예산은 1~1024입니다. 오류 코드는 계약 예제의 고정 메시지를 사용하며 안전하게 검증한 요청 ID를 반환합니다. 인증 거부·파싱 전 원시 거부·깨진 JSON·잘못되거나 누락된 ID는 `null`입니다.
 - 서버는 `Connection: close` 응답을 먼저 보내고 송신 방향을 닫은 뒤, 읽지 않은 요청 바이트를 최대 `RAW_LIMIT`(262144바이트, 256 KiB)까지 읽어 버립니다. 클라이언트가 연결을 닫지 않으면 이 작업이 핸들러 스레드를 점유할 수 있습니다. 1초는 이때 적용하는 전체 읽기 예산이며, 요청별 응답 지연이나 추론 슬롯 점유 시간, 실제 TCP 종료 시각을 보장하지 않습니다.

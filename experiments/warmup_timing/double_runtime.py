@@ -39,7 +39,7 @@ class Model:
         self.forced_delay = forced_delay
 
     def generate(self, *, input_ids, attention_mask, generation_config,
-                 use_model_defaults, streamer=None, logits_processor=()):
+                 streamer=None, logits_processor=()):
         # Synthetic completion only: exercise the config and optional deadline, not logits.
         text = '{"message":"Synthetic answer.","evidence_used":[]}'
         minimum = getattr(generation_config, "min_new_tokens", 0)
