@@ -191,7 +191,8 @@ class PersonaInferenceTests(unittest.TestCase):
         self.assertEqual(evidence[0]["speaker_role"], req.evidence[0].speaker_role)
         self.assertEqual(evidence[0]["content"], req.evidence[0].content)
         self.assertEqual(options, {
-            "tokenize": True, "add_generation_prompt": True, "enable_thinking": False})
+            "tokenize": True, "add_generation_prompt": True, "enable_thinking": False,
+            "return_dict": False})
         engine.context_limit = req.max_new_tokens
         with self.assertRaises(ContextLimitExceeded):
             adapter.prepare(req)
