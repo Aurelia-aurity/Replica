@@ -23,6 +23,14 @@ begin
     j:=replica_private.expire_personalization_job(j.operation_id);
   end if;
   if j.status in ('failed','unknown') then return 'failed'; end if;
+  -- 'reflected' above wins for any included utterance from a mixed record.
+  -- The app contract has no separate skipped state.
+  if exists(select from public.profile_analysis_attempts a where a.operation_id=j.operation_id
+    and a.attempt=j.attempt and a.status='completed') and exists(
+      select from jsonb_array_elements(replica_private.profile_inference_skips(j.operation_id,j.attempt,j.snapshot_id)) skip
+      cross join lateral jsonb_array_elements(skip->'utterances') utterance
+      where utterance->>'record_id'=p_record_id::text)
+    then return 'failed'; end if;
   -- A newly queued retry has no attempt/index yet; an older attempt's failure
   -- is not this job's failure.
   if j.attempt is null and j.status in ('queued','running') then return 'pending'; end if;

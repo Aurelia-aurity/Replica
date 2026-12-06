@@ -17,6 +17,8 @@ declare
   ident uuid;
   kept uuid;
   dropped uuid;
+  skipped_record uuid;
+  included_record uuid;
   request uuid;
   profile jsonb:='{"schema_version":1,"speech_style":{"tone":[],"address_terms":[],"sentence_endings":[],"frequent_expressions":[]},"conversation_habits":[],"limitations":[]}';
   receipt jsonb;
@@ -59,6 +61,7 @@ begin
     pos:=pos+1;
     if pos=1 then
       dropped:=(unit->>'id')::uuid;
+      skipped_record:=(unit->>'record_id')::uuid;
       for invalid_payload in select value from jsonb_array_elements('[
         {"http_status":502,"error_code":"INFERENCE_FAILED"},
         {"http_status":503,"error_code":"INFERENCE_FAILED"},
@@ -80,7 +83,7 @@ begin
     end if;
     perform public.run_personalization_step(j.operation_id,1,'finish_node',payload||jsonb_build_object(
       'status','done','runtime',runtime,'content',profile,'model_name','fixture'));
-    if kept is null then kept:=ident; continue; end if;
+    if kept is null then kept:=ident; included_record:=(unit->>'record_id')::uuid; continue; end if;
     payload:=jsonb_build_object('node_id',gen_random_uuid(),'request_id',gen_random_uuid(),'kind','merge',
       'ranges','[]'::jsonb,'children',jsonb_build_array(kept,ident));
     perform public.run_personalization_step(j.operation_id,1,'start_node',payload);
@@ -103,6 +106,10 @@ begin
   if analysis_status->>'status' is distinct from 'succeeded'
     or analysis_status->'skips' is distinct from receipt->'skips'
     then raise exception 'Status does not retain partial-publication provenance'; end if;
+  if public.get_record_reflection(owner_id,skipped_record) is distinct from 'failed' then
+    raise exception 'Completely skipped record has no terminal reflection state'; end if;
+  if public.get_record_reflection(owner_id,included_record) is distinct from 'reflected' then
+    raise exception 'Included record lost reflected state'; end if;
   raise notice 'E4_SKIP_DB_OK';
 end;
 $$;
