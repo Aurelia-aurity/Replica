@@ -150,7 +150,7 @@ def test_empty_success_write_recovers_only_same_saved_attempt(
         store.fault = "not-ready"
     transport = FakeTransport()
     database = db.Database(SETTINGS, transport=transport)
-    rpc = "finish_persona_chat_turn" if persona else "finish_chat_stage_v2"
+    rpc = "finish_persona_chat_turn_with_evidence" if persona else "finish_chat_stage_v2"
     transport.responses[("POST", f"/rest/v1/rpc/{rpc}")] = [Response(200, [])]
     method = "finish_persona_chat_turn" if persona else "finish_chat_stage"
     finish = getattr(store, method)
@@ -185,6 +185,11 @@ def test_empty_success_write_recovers_only_same_saved_attempt(
     assert store.turns[turn_id]["answer_status"] == ("done" if state == "done" else "pending")
     if state == "done":
         assert response.json()["answer"] == store.turns[turn_id]["answer"]
+        if persona:
+            stored = store.turns[turn_id]["evidence"]
+            assert response.json()["evidence"] == {**stored, "items": [
+                {key: value for key, value in item.items() if key != "record_id"} for item in stored["items"]
+            ]}
     else:
         assert response.json()["error"]["code"] == "INTERNAL_ERROR"
     assert MARKER not in response.text and MARKER not in caplog.text

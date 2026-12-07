@@ -4,7 +4,8 @@ Mock을 실제 구현으로 바꿔도 이 형식은 유지한다. 프론트는 S
 Request는 frontend -> backend, Response는 backend -> frontend를 의미한다.
 """
 
-from typing import Literal
+from datetime import date
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -17,6 +18,37 @@ class Timings(BaseModel):
     llm_ms: int | None = None
     tts_ms: int | None = None
     total_ms: int
+
+
+class EvidenceItem(BaseModel):
+    file_name: str = Field(min_length=1, max_length=255)
+    date: date
+    excerpt: str = Field(min_length=1, max_length=16000)
+
+
+class EvidenceAvailable(BaseModel):
+    status: Literal["available"] = "available"
+    items: tuple[EvidenceItem, ...] = Field(min_length=1, max_length=10)
+
+
+class StoredEvidenceItem(EvidenceItem, frozen=True):
+    record_id: UUID
+
+
+class StoredEvidenceAvailable(BaseModel, frozen=True):
+    status: Literal["available"] = "available"
+    items: tuple[StoredEvidenceItem, ...] = Field(min_length=1, max_length=10)
+
+
+class EvidenceNone(BaseModel):
+    status: Literal["none"] = "none"
+    items: tuple[()] = ()
+
+
+ReplyEvidence = Annotated[EvidenceAvailable | EvidenceNone, Field(discriminator="status")]
+
+
+StoredReplyEvidence = Annotated[StoredEvidenceAvailable | EvidenceNone, Field(discriminator="status")]
 
 
 class ChatTurn(BaseModel):
@@ -48,6 +80,7 @@ class ChatTextResponse(BaseModel):
     finish_reason: Literal["stop", "length"]
     model_name: str
     timings: Timings
+    evidence: ReplyEvidence | None = None
 
 
 class TtsError(BaseModel):
@@ -69,6 +102,7 @@ class ChatVoiceResponse(BaseModel):
     audio_format: str | None = Field(default=None, description="audio_base64의 형식 (예: wav, mp3). 실패 시 null")
     tts_error: TtsError | None = Field(default=None, description="TTS 실패 시에만")
     timings: Timings
+    evidence: ReplyEvidence | None = None
 
 
 class TurnTtsTimings(BaseModel):

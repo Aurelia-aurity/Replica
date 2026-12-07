@@ -3,6 +3,7 @@
 import logging
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -10,9 +11,11 @@ from pydantic import ValidationError
 from app import db
 from app.clients.llm import PersonaLLM
 from app.core.errors import INTERNAL_MESSAGE, AppError
+from app.schemas.chat import EvidenceNone, StoredEvidenceAvailable, StoredEvidenceItem, StoredReplyEvidence
+from app.services.input_masking import mask_text
 from app.schemas.llm_persona import DEFAULT_MAX_NEW_TOKENS, PersonaRequest
 from app.services.persona_readiness import PersonaContext, confirm_persona_identity, source_changed
-from app.services.persona_request import payload_error, prepare_persona_request
+from app.services.persona_request import PreparedPersonaRequest, payload_error, prepare_persona_request
 from app.services.turn_binding import InvalidStageRow, TurnKey
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,29 @@ async def reconcile_llm_save(
     raise AppError(500, "INTERNAL_ERROR", INTERNAL_MESSAGE, retryable=False, stage="llm") from None
 
 
+async def reply_evidence(user_db: db.UserDatabase, prepared: PreparedPersonaRequest,
+                         used_ids: tuple[str, ...]) -> StoredReplyEvidence:
+    """Resolve only cited chunks, using the same masked excerpt the model saw."""
+    if not used_ids:
+        return EvidenceNone()
+    request = prepared.request
+    sent = {item.chunk_id: item for item in request.evidence}
+    records: dict[str, db.Row] = {}
+    items: list[StoredEvidenceItem] = []
+    for chunk_id in used_ids:
+        cited = sent[chunk_id]
+        if cited.record_id not in records:
+            record = await user_db.get_record(cited.record_id)
+            if record["persona_id"] != request.persona_id or record["status"] != "ready":
+                raise source_changed()
+            records[cited.record_id] = record
+        record = records[cited.record_id]
+        items.append(StoredEvidenceItem(record_id=UUID(cited.record_id), file_name=mask_text(record["original_name"]),
+                                  date=datetime.fromisoformat(record["created_at"]).date(),
+                                  excerpt=cited.content))
+    return StoredEvidenceAvailable(items=tuple(items))
+
+
 async def run_persona_turn(
     user_db: db.UserDatabase, llm: PersonaLLM, attempt: PersonaAttempt, *,  # DB, 모델, 실행권, 입력은 독립 계약이다.
     inputs: PersonaTurnInput,
@@ -104,11 +130,13 @@ async def run_persona_turn(
         )
         await confirm_persona_identity(user_db, inputs.context, prepared.request.persona)
         result = await llm.generate_persona(prepared)
+        evidence = await reply_evidence(user_db, prepared, result.evidence_used)
         ms = int((time.perf_counter() - started) * 1000)
         saving = True
         return await user_db.finish_persona_chat_turn(
             attempt.turn_id, request_id=attempt.request_id, attempt=attempt.number,
             ok=True, text=result.text, elapsed_ms=ms, finish_reason=result.finish_reason,
+            evidence=evidence,
         )
     except InvalidStageRow:
         raise

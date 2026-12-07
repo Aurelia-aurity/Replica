@@ -44,6 +44,7 @@ async def _run(user_db: UserDatabase, llm: LLMClient, req: ChatTextRequest) -> C
             finish_reason=result.finish_reason,
             model_name=result.model_name,
             timings=Timings(llm_ms=result.llm_ms, total_ms=total_ms),
+            evidence=result.evidence,
         )
     expected.require(await user_db.get_turn(req.turn_id), "llm")
     return reply

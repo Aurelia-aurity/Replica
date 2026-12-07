@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.core.errors import INTERNAL_MESSAGE, AppError
 from app.db import Row
-from app.schemas.chat import ChatTextResponse, Timings
+from app.schemas.chat import ChatTextResponse, ReplyEvidence, Timings
 from app.services.persona_turn import PersonaAttempt
 from app.services.turn_binding import InvalidStageRow, StageClaim
 
@@ -21,6 +21,7 @@ def validate_saved_reply(turn: Row, fallback_model: str, total_ms: int) -> ChatT
             turn_id=turn["id"], answer=turn["answer"],
             finish_reason="stop" if legacy and finish_reason is None else finish_reason,
             model_name=model_name or fallback_model, timings=Timings(llm_ms=llm_ms, total_ms=total_ms),
+            evidence=turn.get("evidence"),
         )
     except (KeyError, ValidationError):
         raise AppError(500, "INTERNAL_ERROR", INTERNAL_MESSAGE, retryable=False, stage="llm") from None
@@ -38,6 +39,7 @@ class LlmStageResult:
     model_name: str
     llm_ms: int
     attempt: int
+    evidence: ReplyEvidence | None = None
 
     @classmethod
     def from_saved(cls, saved: Row, attempt: PersonaAttempt, fallback_model: str) -> "LlmStageResult":
@@ -47,7 +49,8 @@ class LlmStageResult:
         reply = validate_saved_reply(saved, fallback_model, 0)
         if reply.timings.llm_ms is None:
             raise InvalidStageRow("llm")
-        return cls(reply.answer, reply.finish_reason, reply.model_name, reply.timings.llm_ms, attempt.number)
+        return cls(reply.answer, reply.finish_reason, reply.model_name, reply.timings.llm_ms,
+                   attempt.number, reply.evidence)
 
 
 @dataclass(frozen=True, slots=True)

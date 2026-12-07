@@ -7,7 +7,7 @@ _FIELDS = {
     "persona": "id name status data_revision created_at updated_at",
     "session": "id persona_id title ai_notice_ack_at created_at updated_at",
     "turn": "turn_no input_mode question question_status answer answer_status tts_status model_name "
-            "stt_ms llm_ms tts_ms total_ms error_message created_at finish_reason",
+            "stt_ms llm_ms tts_ms total_ms error_message created_at finish_reason evidence",
     "record": "id persona_id kind original_name mime_type size_bytes status consent_at consent_version "
               "consent_scopes error_code target_speaker provider_speaker created_at updated_at",
     "text_version": "id record_id revision content status confirmed_at created_at updated_at",

@@ -8,6 +8,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
+from app.schemas.chat import ReplyEvidence
 
 StageStatus = Literal["pending", "done", "failed"]
 
@@ -24,6 +25,7 @@ class TurnOut(BaseModel):
     is_ai_generated: bool
     model_name: str | None
     finish_reason: Literal["stop", "length"] | None = None
+    evidence: ReplyEvidence | None = None
     stt_ms: int | None = None
     llm_ms: int | None = None
     tts_ms: int | None = None
