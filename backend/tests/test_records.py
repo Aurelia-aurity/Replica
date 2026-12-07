@@ -15,7 +15,7 @@ ONE_SPEAKER = "[엄마] [오후 3:12] 안녕\n[엄마] [오후 3:13] 잘 지내�
 PLAIN = "오늘은 날씨가 좋았다.\n산책을 했다.\n".encode()
 PUBLIC_FIELDS = {"id", "persona_id", "kind", "original_name", "mime_type", "size_bytes", "status", "consent_at",
                  "consent_version", "consent_scopes", "error_code", "target_speaker", "provider_speaker",
-                 "created_at", "updated_at"}
+                 "created_at", "updated_at", "reflection_status"}
 
 
 @pytest.fixture
