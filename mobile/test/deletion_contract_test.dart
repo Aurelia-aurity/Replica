@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mobile/auth/auth_gate.dart';
 import 'package:mobile/auth/preview_auth_service.dart';
+import 'package:mobile/main.dart';
 import 'package:mobile/records/api_record_service.dart';
 import 'package:mobile/records/deletion_sheet.dart';
 import 'package:mobile/records/record_controller.dart';
@@ -15,6 +16,8 @@ import 'package:mobile/records/record_models.dart';
 import 'package:mobile/records/record_service.dart';
 import 'package:mobile/services/backend_service.dart';
 
+import 'record_deletion_test.dart'
+    show DeletionFixture, openAccountDeletion, withPartner;
 import 'records_test.dart' show ApiTestAuth, Transfer;
 
 /// The deletion job object of the app-backend contract (#123, #132).
@@ -334,6 +337,37 @@ void main() {
       expect(auth.notice, contains('계정 삭제를 완료했어요'));
     });
 
+    testWidgets('ACCOUNT_DELETED while the sheet is open ends the session', (
+      tester,
+    ) async {
+      final auth = PreviewAuthService();
+      addTearDown(auth.dispose);
+      await auth.signIn('preview.a@example.com', PreviewAuthService.password);
+      final service = _DeletedOnCheck();
+      await tester.pumpWidget(
+        ReplicaApp(
+          authService: auth,
+          personaServiceFactory: withPartner,
+          recordServiceFactory: (_) => service,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openAccountDeletion(tester);
+      await tester.tap(find.byKey(const ValueKey('account-delete-understood')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.text('삭제가 진행 중이에요. 아직 완료되지 않았어요.'), findsOneWidget);
+      // Checking again: the login is gone and the job completed.
+      await tester.tap(find.byKey(const ValueKey('delete-confirm')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(auth.identity, isNull);
+      expect(auth.notice, contains('계정 삭제를 완료했어요'));
+      expect(find.byType(DeletionSheet), findsNothing);
+      expect(find.byKey(const ValueKey('auth-email')), findsOneWidget);
+    });
+
     test('ACCOUNT_DELETION_INCOMPLETE keeps the session', () async {
       final auth = ApiTestAuth();
       addTearDown(auth.dispose);
@@ -568,4 +602,16 @@ class _ListedJobs extends PreviewRecordService {
   final List<DeletionJob> jobs;
   @override
   Future<List<DeletionJob>> deletionJobs() async => jobs;
+}
+
+/// Accepts the account deletion, then answers its check as a deleted login.
+class _DeletedOnCheck extends DeletionFixture {
+  @override
+  Future<DeletionJob> deletionJob(String jobId) async {
+    checks++;
+    throw const BackendFailure(
+      BackendFailureKind.unauthenticated,
+      code: accountDeletedCode,
+    );
+  }
 }

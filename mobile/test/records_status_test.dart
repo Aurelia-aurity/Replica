@@ -437,29 +437,26 @@ void main() {
       },
     );
 
-    test(
-      'agreed original audio is exposed',
-      () async {
-        final auth = ApiTestAuth();
-        addTearDown(auth.dispose);
-        await auth.signIn('preview.a@example.com', PreviewAuthService.password);
-        final client = MockClient((_) async => http.Response('{}', 200));
-        addTearDown(client.close);
-        final service = build(
-          client,
-          auth,
-          extensions: RecordApiExtensions(
-            originalAudio: (api, id) async =>
-                RecordAudioSource(url: Uri.parse('https://audio.invalid/$id')),
-          ),
-        );
-        expect(service.canPlayOriginal, isTrue);
-        expect(
-          (await service.originalAudio('r1')).url.toString(),
-          'https://audio.invalid/r1',
-        );
-      },
-    );
+    test('agreed original audio is exposed', () async {
+      final auth = ApiTestAuth();
+      addTearDown(auth.dispose);
+      await auth.signIn('preview.a@example.com', PreviewAuthService.password);
+      final client = MockClient((_) async => http.Response('{}', 200));
+      addTearDown(client.close);
+      final service = build(
+        client,
+        auth,
+        extensions: RecordApiExtensions(
+          originalAudio: (api, id) async =>
+              RecordAudioSource(url: Uri.parse('https://audio.invalid/$id')),
+        ),
+      );
+      expect(service.canPlayOriginal, isTrue);
+      expect(
+        (await service.originalAudio('r1')).url.toString(),
+        'https://audio.invalid/r1',
+      );
+    });
   });
 
   group('status polling', () {
