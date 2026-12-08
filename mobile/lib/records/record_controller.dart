@@ -91,7 +91,7 @@ class RecordController extends ChangeNotifier {
     try {
       final jobs = await service.deletionJobs();
       if (_disposed) return;
-      final types = {for (final job in jobs) job.id: job.targetType};
+      final byId = {for (final job in jobs) job.id: job};
       for (final job in jobs.where(
         (j) => j.targetType == 'record' || j.targetType == 'account',
       )) {
@@ -101,8 +101,11 @@ class RecordController extends ChangeNotifier {
         );
         if (!controller.busy) {
           controller.job = job;
-          // A job taken over by a `persona` or `account` job shows which.
-          controller.parentType = types[job.parentJobId];
+          // A job taken over by a `persona` or `account` job shows which,
+          // and follows how that job is doing.
+          final parent = byId[job.parentJobId];
+          controller.parentJob = parent;
+          controller.parentType = parent?.targetType;
           // An open sheet must show the newer state it now holds.
           if (controller.presented) controller.changed();
         }

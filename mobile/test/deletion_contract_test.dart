@@ -117,6 +117,26 @@ DeletionJob job({
   ),
 );
 
+/// The account deletion that took a record job over.
+DeletionJob accountJob({
+  String status = 'running',
+  List<String> remaining = const ['storage', 'database', 'auth'],
+  String? error,
+}) => DeletionJob.fromJson(
+  jobJson(
+    id: 'account-job',
+    type: 'account',
+    target: 'user',
+    status: status,
+    remaining: remaining,
+    error: error,
+  ),
+);
+
+/// A record job the account deletion took over after it partly failed.
+DeletionJob absorbedJob({String parent = 'account-job'}) =>
+    job(status: 'failed', error: 'storage_error', parent: parent);
+
 Future<void> showSheet(
   WidgetTester tester,
   RecordDeletionController controller,
@@ -186,6 +206,18 @@ void main() {
       expect(absorbed.statusLabel(parentType: 'account'), '계정 삭제에 포함됨');
       expect(absorbed.statusLabel(parentType: 'persona'), '대화 상대 삭제에 포함됨');
       expect(absorbed.statusLabel(), '다른 삭제 요청에 포함됨');
+      // What the job that took it over is doing shows only as that job's.
+      expect(
+        absorbed.statusLabel(
+          parentType: 'account',
+          parent: accountJob(status: 'failed', error: 'storage_error'),
+        ),
+        '계정 삭제에 포함됨 · 일부 삭제 실패',
+      );
+      expect(
+        absorbed.statusLabel(parentType: 'account', parent: accountJob()),
+        '계정 삭제에 포함됨',
+      );
       // Closed together with its parent: complete like any other job.
       final closed = job(status: 'completed', remaining: [], parent: 'p');
       expect(closed.absorbed, isFalse);
@@ -539,22 +571,11 @@ void main() {
     testWidgets('a job taken over by the account hides failure and retry', (
       tester,
     ) async {
-      final service = _Queued()
-        ..answers.add(
-          () => job(
-            status: 'failed',
-            error: 'storage_error',
-            parent: 'account-job',
-          ),
-        );
+      final service = _Queued()..answers.add(accountJob);
       final c = RecordDeletionController(
         service: service,
         targetId: 'record',
-        job: job(
-          status: 'failed',
-          error: 'storage_error',
-          parent: 'account-job',
-        ),
+        job: absorbedJob(),
       )..parentType = 'account';
       addTearDown(c.dispose);
       await showSheet(tester, c);
@@ -564,11 +585,37 @@ void main() {
       expect(find.textContaining('오류 코드'), findsNothing);
       expect(find.text('다시 시도'), findsNothing);
       expect(confirmLabel(tester), '상태 다시 확인');
-      // Checking asks for the job; it is never retried on its own.
+      // Checking asks for the account deletion that took the job over; the
+      // job itself is never retried on its own.
       await tester.tap(find.byKey(const ValueKey('delete-confirm')));
       await tester.pumpAndSettle();
       c.stopWatching();
-      expect(service.calls, ['get job']);
+      expect(service.calls, ['get account-job']);
+      expect(find.text('계정 삭제 진행 상황'), findsOneWidget);
+      expect(find.text('계정 정보'), findsOneWidget);
+      expect(find.text('다시 시도'), findsNothing);
+    });
+
+    testWidgets('a partly failed parent shows on the job, without a retry', (
+      tester,
+    ) async {
+      final c =
+          RecordDeletionController(
+              service: _Queued(),
+              targetId: 'record',
+              job: absorbedJob(),
+            )
+            ..parentType = 'account'
+            ..parentJob = accountJob(status: 'failed', error: 'storage_error');
+      addTearDown(c.dispose);
+      await showSheet(tester, c);
+      expect(find.text('계정 삭제에서 일부 자료를 삭제하지 못했어요.'), findsOneWidget);
+      expect(find.textContaining('계정 삭제에서 남은 단계를 다시 시도하면'), findsOneWidget);
+      expect(find.text('계정 삭제 진행 상황'), findsOneWidget);
+      expect(find.textContaining('오류 코드'), findsNothing);
+      expect(find.text('다시 시도'), findsNothing);
+      expect(confirmLabel(tester), '상태 다시 확인');
+      expect(c.inProgress, isFalse);
     });
 
     test('the records list names what took a job over', () async {
@@ -588,11 +635,113 @@ void main() {
       await controller.syncDeletionJobs();
       final record = controller.deletions['record']!;
       expect(record.parentType, 'account');
+      expect(record.parentJob?.id, 'account-job');
       expect(record.statusLabel, '계정 삭제에 포함됨');
       expect(
         controller.deletions['#account']!.statusLabel,
         contains('삭제 진행 중'),
       );
+    });
+
+    test('the records list shows a partly failed parent on the job', () async {
+      final service = _ListedJobs([
+        absorbedJob(),
+        accountJob(status: 'failed', error: 'storage_error'),
+      ]);
+      final controller = RecordController(service);
+      addTearDown(controller.dispose);
+      await controller.syncDeletionJobs();
+      expect(
+        controller.deletions['record']!.statusLabel,
+        '계정 삭제에 포함됨 · 일부 삭제 실패',
+      );
+    });
+  });
+
+  group('a job taken over follows the job that took it over', () {
+    RecordDeletionController following(_Queued service, DeletionJob job) {
+      final c = RecordDeletionController(
+        service: service,
+        targetId: 'record',
+        job: job,
+      );
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    test('checking, even as a retry, asks for the parent only', () async {
+      final service = _Queued()..answers.add(accountJob);
+      final c = following(service, absorbedJob());
+      // The sheet never retries it; a direct retry is still only a check.
+      expect(await c.execute(retry: true), isFalse);
+      expect(service.calls, ['get account-job']);
+      expect(c.error, isNull);
+      expect(c.job!.status, 'failed');
+      expect(c.parentJob?.id, 'account-job');
+      // Learned from the parent even when the list had not named it.
+      expect(c.parentType, 'account');
+      expect(c.statusLabel, '계정 삭제에 포함됨');
+      expect(c.inProgress, isTrue);
+    });
+
+    test('a partly failed parent is shown and not checked again', () async {
+      final service = _Queued()
+        ..answers.add(
+          () => accountJob(status: 'failed', error: 'storage_error'),
+        );
+      final c = following(service, absorbedJob());
+      await c.execute();
+      expect(c.job!.failed, isFalse);
+      expect(c.statusLabel, '계정 삭제에 포함됨 · 일부 삭제 실패');
+      // Contract: a failed job is not asked for again on its own.
+      expect(c.inProgress, isFalse);
+    });
+
+    test('the job is asked for once the parent has closed it', () async {
+      final service = _Queued()
+        ..answers.addAll([
+          // `database` is done, so the job was closed in that transaction.
+          () => accountJob(remaining: ['auth']),
+          () => job(status: 'completed', remaining: [], parent: 'account-job'),
+        ]);
+      final c = following(service, absorbedJob());
+      expect(await c.execute(), isTrue);
+      expect(service.calls, ['get account-job', 'get job']);
+      expect(c.statusLabel, '삭제 완료');
+      expect(c.inProgress, isFalse);
+    });
+
+    test('a job moved to the account deletion follows that instead', () async {
+      final service = _Queued()
+        ..answers.addAll([
+          // The partner deletion was itself taken over by the account's.
+          () => DeletionJob.fromJson(
+            jobJson(
+              id: 'persona-job',
+              type: 'persona',
+              target: 'persona',
+              parent: 'account-job',
+            ),
+          ),
+          () => absorbedJob(),
+          accountJob,
+        ]);
+      final c = following(service, absorbedJob(parent: 'persona-job'))
+        ..parentType = 'persona';
+      await c.execute();
+      expect(service.calls, ['get persona-job', 'get job', 'get account-job']);
+      expect(c.job!.parentJobId, 'account-job');
+      expect(c.parentJob?.id, 'account-job');
+      expect(c.statusLabel, '계정 삭제에 포함됨');
+    });
+
+    test('a parent that is not a persona or account job is refused', () async {
+      final service = _Queued()
+        ..answers.add(() => DeletionJob.fromJson(jobJson(id: 'account-job')));
+      final c = following(service, absorbedJob());
+      expect(await c.execute(), isFalse);
+      expect(c.error, contains('삭제 상태를 확인하지 못했어요'));
+      expect(c.parentJob, isNull);
     });
   });
 }

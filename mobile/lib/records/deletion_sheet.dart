@@ -79,6 +79,10 @@ class _DeletionSheetState extends State<DeletionSheet> {
         final c = controller;
         final job = c.job;
         final failed = job?.failed ?? false;
+        // A job taken over shows the progress of the job that took it over.
+        final followed = c.followed;
+        final progress = followed ?? job;
+        final progressFailed = progress?.failed ?? false;
         final supported =
             job != null || !c.account || c.service.canDeleteAccount;
         // Asked for: the job, or that the server is finishing the account.
@@ -238,7 +242,7 @@ class _DeletionSheetState extends State<DeletionSheet> {
                                   _headline(c, preview),
                                   style: TextStyle(
                                     fontWeight: FontWeight.w600,
-                                    color: failed
+                                    color: progressFailed
                                         ? const Color(0xFFB3261E)
                                         : replicaGreen,
                                   ),
@@ -264,17 +268,30 @@ class _DeletionSheetState extends State<DeletionSheet> {
                                   ),
                                 ),
                             ],
-                            if (job != null) ...[
+                            if (progress != null) ...[
                               const SizedBox(height: 8),
-                              _steps(job, failed),
-                              if (!c.complete && job.remaining.isNotEmpty)
+                              if (followed != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    '${DeletionJob.requestLabel(c.parentType)} 진행 상황',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF68766F),
+                                    ),
+                                  ),
+                                ),
+                              _steps(progress, progressFailed),
+                              if (!c.complete && progress.remaining.isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 8),
                                   child: Text(
-                                    '남은 항목: ${job.remainingLabel}',
+                                    '남은 항목: ${progress.remainingLabel}',
                                     style: const TextStyle(height: 1.6),
                                   ),
                                 ),
+                            ],
+                            if (job != null) ...[
                               if (failed &&
                                   ((job.attemptCount ?? 0) > 1 ||
                                       job.lastErrorCode != null))
@@ -390,7 +407,9 @@ class _DeletionSheetState extends State<DeletionSheet> {
     if (c.accountFinishing) return '계정 삭제를 마무리하는 중이에요. 아직 완료되지 않았어요.';
     if (job == null) return '삭제 상태를 확인하지 못했어요.';
     if (job.absorbed) {
-      return '${DeletionJob.absorbedLabel(c.parentType)} · 함께 처리하고 있어요.';
+      return c.followed?.failed ?? false
+          ? '${DeletionJob.requestLabel(c.parentType)}에서 일부 자료를 삭제하지 못했어요.'
+          : '${DeletionJob.absorbedLabel(c.parentType)} · 함께 처리하고 있어요.';
     }
     if (job.failed) return '일부 자료를 삭제하지 못했어요.';
     if (job.finishing) return '삭제를 마무리하는 중이에요. 아직 완료되지 않았어요.';
@@ -409,7 +428,9 @@ class _DeletionSheetState extends State<DeletionSheet> {
     }
     if (job == null) return null;
     if (job.absorbed) {
-      return '이 삭제는 더 큰 삭제 요청이 이어서 처리해요. 따로 다시 시도하지 않아도 돼요.';
+      return c.followed?.failed ?? false
+          ? '이 기록만 따로 다시 시도하지 않아요. ${DeletionJob.requestLabel(c.parentType)}에서 남은 단계를 다시 시도하면 함께 지워져요.'
+          : '이 삭제는 더 큰 삭제 요청이 이어서 처리해요. 따로 다시 시도하지 않아도 돼요.';
     }
     if (job.finishing) {
       return '이미 발급된 업로드 권한이 끝난 뒤 남은 파일이 없는지 한 번 더 확인해요. 최대 약 2시간 걸릴 수 있어요.';

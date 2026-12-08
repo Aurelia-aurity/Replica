@@ -72,18 +72,23 @@ class DeletionJob {
     parentJobId: json['parent_job_id'] as String?,
   );
 
-  /// What a job taken over by a job of [parentType] is part of.
-  static String absorbedLabel(String? parentType) => switch (parentType) {
-    'account' => '계정 삭제에 포함됨',
-    'persona' => '대화 상대 삭제에 포함됨',
-    _ => '다른 삭제 요청에 포함됨',
+  /// The deletion request a job of [parentType] is, as the user knows it.
+  static String requestLabel(String? parentType) => switch (parentType) {
+    'account' => '계정 삭제',
+    'persona' => '대화 상대 삭제',
+    _ => '다른 삭제 요청',
   };
 
-  /// One line on where the job stands, for cards and notices.
-  String statusLabel({String? parentType}) => complete
+  /// What a job taken over by a job of [parentType] is part of.
+  static String absorbedLabel(String? parentType) =>
+      '${requestLabel(parentType)}에 포함됨';
+
+  /// One line on where the job stands, for cards and notices. A job taken
+  /// over also says when its [parent], once checked, partly failed.
+  String statusLabel({String? parentType, DeletionJob? parent}) => complete
       ? '삭제 완료'
       : absorbed
-      ? absorbedLabel(parentType)
+      ? '${absorbedLabel(parentType)}${parent?.failed ?? false ? ' · 일부 삭제 실패' : ''}'
       : failed
       ? '일부 삭제 실패${remaining.isEmpty ? '' : ' · 남은 항목: $remainingLabel'}'
       : finishing
@@ -165,6 +170,13 @@ class RecordDeletionController extends ChangeNotifier {
   /// app knows that job; see [DeletionJob.absorbedLabel].
   String? parentType;
 
+  /// The job that took [job] over, as last listed or checked. The app follows
+  /// that job (contract: `parent_job_id`), so checking [job] asks for it.
+  DeletionJob? parentJob;
+
+  /// [parentJob] while [job] is taken over and not finished.
+  DeletionJob? get followed => (job?.absorbed ?? false) ? parentJob : null;
+
   /// A new request returned a job that was already under way: the same
   /// deletion had been requested before (contract: the same `DELETE` answers
   /// 202 with the open job, unchanged). Its progress is shown as is.
@@ -183,16 +195,19 @@ class RecordDeletionController extends ChangeNotifier {
   int _watchChecks = 0;
   bool get complete => accountDeleted || (job?.complete ?? false);
 
-  /// Whether checking again may change what the user sees.
+  /// Whether checking again may change what the user sees. A job taken over
+  /// is checked while the job that took it over is still being worked on.
   bool get inProgress =>
-      !complete && (accountFinishing || (job?.running ?? false));
+      !complete &&
+      (accountFinishing || (followed?.running ?? job?.running ?? false));
 
   /// Where the job stands, in one line (see [DeletionJob.statusLabel]).
   String get statusLabel => complete
       ? '삭제 완료'
       : accountFinishing
       ? '계정 삭제를 마무리하는 중'
-      : job?.statusLabel(parentType: parentType) ?? '삭제 상태 확인 필요';
+      : job?.statusLabel(parentType: parentType, parent: followed) ??
+            '삭제 상태 확인 필요';
   void changed() {
     if (!disposed) notifyListeners();
   }
@@ -241,12 +256,13 @@ class RecordDeletionController extends ChangeNotifier {
     changed();
     try {
       final previous = job;
-      // A job taken over by another one is never retried on its own.
-      final retrying =
-          retry &&
-          previous != null &&
-          !previous.absorbed &&
-          service.canRetryDeletion;
+      // A job taken over by another one is followed through that job and
+      // never retried on its own.
+      if (previous != null && previous.absorbed) {
+        await _checkParent(previous);
+        return !disposed && complete;
+      }
+      final retrying = retry && previous != null && service.canRetryDeletion;
       final result = previous == null
           ? await (account
                 ? service.deleteAccount()
@@ -291,6 +307,41 @@ class RecordDeletionController extends ChangeNotifier {
   }
 
   static const _unchecked = '삭제 상태를 확인하지 못했어요. 완료로 처리하지 않았으니 다시 확인해 주세요.';
+
+  /// Checks the job that took [child] over (contract: the app follows the
+  /// parent). [child] itself changes only when the parent's `database` step
+  /// closes it, or when an account deletion takes the parent over and moves
+  /// [child] to itself, so [child] is asked for again only then.
+  Future<void> _checkParent(DeletionJob child, {bool moved = false}) async {
+    final parentId = child.parentJobId!;
+    final parent = await service.deletionJob(parentId);
+    if (disposed) return;
+    if (parent.id != parentId ||
+        (parent.targetType != 'persona' && parent.targetType != 'account')) {
+      throw StateError('Deletion parent mismatch');
+    }
+    parentJob = parent;
+    parentType = parent.targetType;
+    if (!parent.complete &&
+        parent.parentJobId == null &&
+        parent.remaining.contains('database')) {
+      return;
+    }
+    final current = await service.deletionJob(child.id);
+    if (disposed) return;
+    if (current.id != child.id ||
+        current.targetType != child.targetType ||
+        current.targetId != child.targetId) {
+      throw StateError('Deletion target mismatch');
+    }
+    job = current;
+    if (current.absorbed && current.parentJobId != parentId) {
+      parentJob = null;
+      parentType = null;
+      // Moved to the account deletion: follow that one instead, once.
+      if (!moved) await _checkParent(current, moved: true);
+    }
+  }
 
   /// Whether a job a new request returned had been under way before: a new
   /// job is `pending` with no attempt yet, no wait and no parent.
