@@ -312,7 +312,7 @@ curl --request POST "${AI_BASE_URL}/v1/persona/generate" \
 | 항목 | 내용 |
 |---|---|
 | 호출 모듈 | 기존 비동기 `RemoteLLMClient`를 확장한다. 요청 ID 기록·DB 단계 처리·오류 매핑을 baseline과 같은 경로로 쓴다 |
-| 서비스 인증 | 백엔드가 AI 서버에 `Authorization: Bearer <AI 서비스 토큰>`을 보낸다. 토큰은 백엔드 환경변수(`LLM_SERVER_TOKEN`)에서만 읽고 로그·오류에 넣지 않는다. 사용자 로그인 JWT와 Supabase 키는 AI 서버로 전달하지 않는다. 401/403은 앱에 `AI_UNAVAILABLE`(재시도 불가)로 보낸다. 토큰 발급·전달·교체 담당과 절차는 미정 |
+| 서비스 인증 | 백엔드가 AI 서버에 `Authorization: Bearer <AI 서비스 토큰>`을 보낸다. 토큰은 백엔드 환경변수(`LLM_SERVER_TOKEN`)에서만 읽고 로그·오류에 넣지 않는다. 사용자 로그인 JWT와 Supabase 키는 AI 서버로 전달하지 않는다. 401/403은 앱에 `AI_UNAVAILABLE`(재시도 불가)로 보낸다. AI 서버는 `REPLICA_SERVICE_TOKEN`이 없으면 모든 생성·분석 요청을 401로 거절하므로(#174), 백엔드의 `LLM_SERVER_TOKEN`·`PROFILE_SERVER_TOKEN`을 같은 값으로 설정한다. 토큰 발급·전달·교체 담당과 절차는 미정 |
 | 호출 주소 | 백엔드 설정 `LLM_SERVER_URL`. 실제 주소·연결 경로·학교 접근 승인은 AI·운영 담당이 확정 (미정) |
 | 요청 구성 | `persona.display_name`은 대화 상대의 `display_name`을 쓰고 없으면 `name`(1~50자일 때)을 쓴다. 범위를 벗어나면 호출 전에 422로 이름을 입력하게 한다. `provider_address`는 없으면 `null` |
 | 근거 개수 | `evidence`가 10개를 넘으면 GPU를 부르지 않고 오류로 끝낸다(앱에는 `AI_FAILED`, 재시도 불가, DB 기록 `llm_payload_too_large`). 조용히 자르지 않는다. 10개 이하로 맞추는 책임(검색·근거 선택 단계)은 AI 담당과 확정 (미정) |

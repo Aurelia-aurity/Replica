@@ -33,6 +33,11 @@ def allow_service(headers: HTTPMessage, *, token: str | None = None) -> int | No
     return None if hmac.compare_digest(presented.encode("latin-1"), token.encode("utf-8")) else 401
 
 
+def block_service(headers: HTTPMessage) -> int:
+    """Reject every call when the server was started without a service token."""
+    return 401
+
+
 class Job:
     """Mutable result shared only through the completion event."""
     def __init__(self):
