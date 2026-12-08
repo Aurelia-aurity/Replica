@@ -171,6 +171,10 @@ async def reserve(user_db: db.UserDatabase, storage: StorageClient, req: RecordC
     if req.consent_at > datetime.now(timezone.utc):
         raise _invalid("consent_at", "동의한 시각을 확인해 주세요.")
     target, provider = clean_speakers(req.kind, req.target_speaker, req.provider_speaker)
+    # 운영에는 기록 전사 공급자가 없다. 목소리 원본이 기기를 떠나기 전에 예약에서 거절한다(#174).
+    if req.kind == "audio" and get_settings().app_env == "prod":
+        raise AppError(422, "AUDIO_RECORD_UNAVAILABLE", "지금은 음성 기록을 올릴 수 없어요. 텍스트 기록을 올려 주세요.",
+                       retryable=False, field="kind")
 
     try:
         row = await user_db.reserve_record(

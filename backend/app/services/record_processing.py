@@ -54,7 +54,7 @@ def get_record_stt() -> STTFactory:
     """기록 전사는 채팅 공급자 설정과 무관하게 모의 전사만 있다.
 
     모의 전사문이 실제 기록처럼 저장되지 않도록 운영(APP_ENV=prod)에서는 막는다(#174).
-    막으면 음성 기록은 `failed`(`record_stt_failed`)가 된다.
+    운영의 음성 기록은 예약 단계(`records.reserve`)에서 먼저 거절한다. 여기는 이미 예약된 기록이 `failed`(`record_stt_failed`)가 되게 한다.
     """
     return _no_record_stt if get_settings().app_env == "prod" else MockSTTClient
 

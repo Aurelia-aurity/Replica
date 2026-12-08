@@ -263,6 +263,25 @@ def test_record_stt_mock_is_blocked_in_production(upload_api, monkeypatch):
     assert client.get(f"/records/{record_id}/text-versions").json() == {"items": []}
 
 
+def test_audio_reservation_is_refused_in_production(upload_api, monkeypatch):
+    from app.services import records
+
+    settings = records.get_settings().model_copy(update={"app_env": "prod"})
+    monkeypatch.setattr(records, "get_settings", lambda: settings)
+    client, store, _, _ = upload_api
+    reserve_original(upload_api, KAKAO.encode())  # 텍스트 기록은 그대로 받는다.
+    before = len(store.records)
+    persona = client.post("/personas", json={"name": "합성 대상"}).json()["id"]
+    response = client.post("/records", json={
+        "persona_id": persona, "kind": "audio", "original_name": "sample.wav", "mime_type": "audio/wav",
+        "size_bytes": len(WAV), "consent_version": "v1",
+        "consent_at": datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat(),
+    })
+    error = response.json()["error"]
+    assert (response.status_code, error["code"], error["field"]) == (422, "AUDIO_RECORD_UNAVAILABLE", "kind")
+    assert len(store.records) == before and "upload" not in response.json()
+
+
 @pytest.mark.parametrize("target,provider", [(None, None), ("엄마", "없는이"), ("엄마", "엄마")])
 def test_resumed_kakao_requires_valid_selection(upload_api, target, provider):
     client, store, _, _ = upload_api
