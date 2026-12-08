@@ -13,6 +13,7 @@ from app import db
 from app.clients.elevenlabs import SpeechProviderError
 from app.clients.storage import StorageClient, StorageUnavailable
 from app.clients.stt import MockSTTClient, STTClient
+from app.core.config import get_settings
 from app.db.record_text_types import FailedProcessing, ProcessedText
 from app.services.kakao import BlankText, NoChatMessages, SpeakerNameTooLong, TooManySpeakers, analyze_stored_text
 from app.schemas.text_version import validate_text_row
@@ -45,9 +46,17 @@ class UploadedOriginal(BaseModel):
     updated_at: AwareDatetime
 
 
+def _no_record_stt() -> STTClient:
+    raise RuntimeError("운영 환경에는 기록 전사 공급자가 연결돼 있지 않습니다.")
+
+
 def get_record_stt() -> STTFactory:
-    """기록 전사는 E3에서 채팅 공급자 설정과 무관하게 모의 전사만 사용한다."""
-    return MockSTTClient
+    """기록 전사는 채팅 공급자 설정과 무관하게 모의 전사만 있다.
+
+    모의 전사문이 실제 기록처럼 저장되지 않도록 운영(APP_ENV=prod)에서는 막는다(#174).
+    막으면 음성 기록은 `failed`(`record_stt_failed`)가 된다.
+    """
+    return _no_record_stt if get_settings().app_env == "prod" else MockSTTClient
 
 
 def _text_source(data: bytes, target: str | None, provider: str | None) -> ProcessedText | FailedProcessing:
