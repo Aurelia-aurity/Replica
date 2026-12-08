@@ -119,9 +119,11 @@ async def resolve_persona_context(
     try:
         identity = PersonaIdentity(display_name=persona.display_name or persona.name,
                                    provider_address=persona.provider_address)
-    except ValidationError:
+    except ValidationError as exc:
+        # 앱이 이름(SC-13)과 호칭(SC-07) 중 어디를 고칠지 알 수 있게 필드 이름만 알린다. 둘 다 틀리면 이름이 먼저다.
+        field = exc.errors(include_input=False)[0]["loc"][0]
         raise AppError(422, "INVALID_INPUT", "대화 상대의 이름과 호칭을 확인해 주세요.",
-                       stage="llm", retryable=False) from None
+                       stage="llm", retryable=False, field=str(field)) from None
     try:
         encoder = get_query_encoder()
         if encoder is None:
