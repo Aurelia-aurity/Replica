@@ -10,7 +10,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import httpx
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationError
@@ -18,14 +18,18 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, ValidationErr
 from app.core.config import get_settings
 from app.core.errors import MESSAGE_TOO_LONG_MESSAGE, AppError
 from app.schemas.chat import ChatTurn
+from app.schemas.llm_persona import (
+    DEFAULT_MAX_NEW_TOKENS, MAX_BODY_BYTES, MAX_HISTORY_PAIRS, MAX_TEXT_CHARS,
+    PersonaSuccess,
+)
+
+if TYPE_CHECKING:
+    from app.services.persona_request import PreparedPersonaRequest
 
 logger = logging.getLogger(__name__)
 
 GENERATE_PATH = "/v1/baseline/generate"
-MAX_HISTORY_PAIRS = 20  # 계약의 이력 상한. 넘으면 오래된 쌍부터 뺀다.
-MAX_TEXT_CHARS = 16000  # 계약: 질문·이력의 각 문자열은 16000 Unicode code point 이하
-MAX_BODY_BYTES = 262144  # 계약: HTTP 원시 본문 256 KiB
-DEFAULT_MAX_NEW_TOKENS = 160  # 계약이 제안한 백엔드 기본값(1~1024)
+PERSONA_PATH = "/v1/persona/generate"
 
 _RETRY_LATER = "답변을 만들지 못했어요. 잠시 후 다시 시도해 주세요."
 _UNAVAILABLE = "AI 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
@@ -61,6 +65,7 @@ _NULL_ID_ALLOWED = {"INVALID_REQUEST", "SERVICE_UNAUTHENTICATED", "SERVICE_FORBI
 class LLMResult:
     text: str
     finish_reason: str  # "stop" 또는 "length" (둘 다 성공)
+    evidence_used: tuple[str, ...] = ()
 
 
 class LLMClient(Protocol):
@@ -71,6 +76,11 @@ class LLMClient(Protocol):
     ) -> LLMResult:
         """request_id는 이 호출 시도의 AI 요청 ID다. 백엔드가 DB에 먼저 기록한 값을 넘기며, 없으면 새로 만든다."""
         ...
+
+
+@runtime_checkable
+class PersonaLLM(Protocol):
+    async def generate_persona(self, prepared: "PreparedPersonaRequest") -> LLMResult: ...
 
 
 class MockLLMClient:
@@ -148,7 +158,7 @@ class RemoteLLMClient:
         max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
-        self._url = base_url.rstrip("/") + GENERATE_PATH
+        self._base_url = base_url.rstrip("/")
         self._timeout = timeout_seconds
         self._token = token
         self._max_new_tokens = max_new_tokens
@@ -162,6 +172,33 @@ class RemoteLLMClient:
         request_id = str(uuid.UUID(str(request_id))) if request_id is not None else str(uuid.uuid4())
         pairs = to_history_pairs(history)
         body, sent_pairs = self._serialize(request_id, message, pairs)
+        res = await self._post(GENERATE_PATH, request_id, body)
+        return self._parse_success(res, request_id, sent_pairs)
+
+    async def generate_persona(self, prepared: "PreparedPersonaRequest") -> LLMResult:
+        request = prepared.request
+        res = await self._post(PERSONA_PATH, request.request_id, prepared.body)
+        try:
+            reply = PersonaSuccess.model_validate_json(res.content)
+        except ValidationError:
+            raise _protocol_error(request.request_id, "persona success schema") from None
+        if reply.request_id != request.request_id or not reply.ai_generated:
+            raise _protocol_error(request.request_id, "persona response identity")
+        if reply.context.used_history_turns + reply.context.dropped_history_turns != len(request.history):
+            raise _protocol_error(request.request_id, "persona context sum")
+        profile = request.style_profile
+        applied = reply.applied_profile
+        if (applied.id, applied.version, applied.source_revision) != (profile.id, profile.version, profile.source_revision):
+            raise _protocol_error(request.request_id, "persona profile mismatch")
+        used = set(reply.evidence_used)
+        if len(used) != len(reply.evidence_used) or not used <= {item.chunk_id for item in request.evidence}:
+            raise _protocol_error(request.request_id, "persona evidence mismatch")
+        if reply.model_name != self.name:
+            logger.warning("AI 모델 이름이 설정과 다릅니다 request_id=%s", request.request_id)
+        return LLMResult(reply.message, reply.finish_reason, reply.evidence_used)
+
+    async def _post(self, path: str, request_id: str, body: bytes) -> httpx.Response:
+        """재시도 없이 하나의 HTTP 교환만 수행한다."""
         headers = {"Content-Type": "application/json"}
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
@@ -170,7 +207,7 @@ class RemoteLLMClient:
             # 전체 대기시간은 한 번만 건다. 실패해도 재전송하지 않는다.
             async with asyncio.timeout(self._timeout):
                 async with httpx.AsyncClient(transport=self._transport, timeout=None) as http:
-                    res = await http.post(self._url, content=body, headers=headers)
+                    res = await http.post(self._base_url + path, content=body, headers=headers)
         except TimeoutError:
             logger.warning("AI 호출 시간 초과 request_id=%s", request_id)
             raise AppError(504, "AI_TIMEOUT", _TIMEOUT, retryable=True, stage="llm",
@@ -185,9 +222,9 @@ class RemoteLLMClient:
             raise AppError(504, "AI_TIMEOUT", _TIMEOUT, retryable=True, stage="llm",
                            db_error_code="llm_timeout") from None
 
-        if res.status_code == 200:
-            return self._parse_success(res, request_id, sent_pairs)
-        raise self._parse_error(res, request_id)
+        if res.status_code != 200:
+            raise self._parse_error(res, request_id)
+        return res
 
     def _serialize(self, request_id: str, message: str, pairs: list[dict[str, str]]) -> tuple[bytes, int]:
         """실제 전송할 본문을 만들고 256 KiB 이하인지 확인한다. (본문, 실제로 보낸 이력 쌍 수)를 돌려준다.
@@ -244,7 +281,7 @@ class RemoteLLMClient:
         ):
             return _protocol_error(request_id, "error request_id mismatch")
         _, app_http, app_code, app_message, retryable, db_code = known
-        logger.warning("AI 오류 request_id=%s ai_code=%s", request_id, body.error.code)
+        logger.warning("AI 오류 request_id=%s status=%d", request_id, res.status_code)
         return AppError(app_http, app_code, app_message, retryable=retryable, stage="llm", db_error_code=db_code)
 
 

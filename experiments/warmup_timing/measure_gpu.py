@@ -83,6 +83,8 @@ def attempt(port, row, gate):
         response = connection.getresponse()
         raw = response.read()
         result.update(status=response.status, response_bytes=len(raw), outcome="http")
+        if row["arm"] not in ("A", "B"):
+            result["body_received_ns"] = time.monotonic_ns()
         try:
             data = json.loads(raw)
             if response.status == 200:
@@ -137,26 +139,51 @@ def wait_ready(process, events, output, alias):
     return None, "readiness_timeout_or_process_exit"
 
 
-def drain(port, process, events):
+class UnconfirmedRequest(RuntimeError):
+    """A lost response still has no matching server-side completion."""
+
+
+def drain(port, process, events, *, unknown_ids=None):
     limit = time.monotonic() + 600
     while process.poll() is None and time.monotonic() < limit:
-        status, data = get(port, "/measurement/idle")
-        records = read_events(events)
+        try:
+            status, data = get(port, "/measurement/idle")
+            records = read_events(events)
+        except (OSError, HTTPException, ValueError):
+            if not unknown_ids:
+                raise
+            time.sleep(0.1)
+            continue
         admitted = {r["request_id"] for r in records
                     if r["event"] == "admission" and r["admitted"]}
-        terminal = {r["request_id"] for r in records if r["event"] == "worker_terminal"}
+        terminal = {r["request_id"] for r in records
+                    if r["event"] == "worker_terminal" and (unknown_ids is None or r["done"])}
+        # An idle snapshot alone misses a POST that has not reached admission yet.
         if status == 200 and data["idle"] and admitted <= terminal:
-            return
+            if not unknown_ids:
+                return
+            rejected = {r["request_id"] for r in records
+                        if r["event"] == "admission" and not r["admitted"]}
+            if unknown_ids <= terminal | (rejected - admitted):
+                return
         time.sleep(0.1)
+    if unknown_ids:
+        raise UnconfirmedRequest
     raise RuntimeError("worker_drain_unresolved")
 
 
-def run_process(rows, output, outdir, alias, double):
+def run_process(rows, output, outdir, alias, double, *, observer=join_timing,
+                deadline_seconds=None, confirm_lost_responses=False):
     events = outdir / f"{alias}.server.jsonl"
     command = [sys.executable, "-B", str(HERE / "gpu_server.py"),
                "--arm", rows[0]["arm"], "--events", str(events)]
     if double:
         command.append("--double")
+    for row in rows:
+        if row.get("forced"):
+            command.extend(("--force-request-id", row["request_id"]))
+    if deadline_seconds is not None:
+        command.extend(("--deadline-seconds", str(deadline_seconds)))
     with (outdir / f"{alias}.process.jsonl").open("x") as process_output:
         process = subprocess.Popen(command, stdout=process_output, stderr=subprocess.DEVNULL)
         save(output, dict(event="process_start", process=alias, arm=rows[0]["arm"],
@@ -168,7 +195,7 @@ def run_process(rows, output, outdir, alias, double):
                 for row in rows:
                     save(output, dict(row, event="client_attempt", outcome="not_launched",
                                       reason=failure))
-                return
+                return failure if confirm_lost_responses else None
             index = 0
             while index < len(rows):
                 size = rows[index]["concurrency"]
@@ -177,8 +204,19 @@ def run_process(rows, output, outdir, alias, double):
                 with ThreadPoolExecutor(max_workers=size) as pool:
                     futures = [pool.submit(attempt, port, row, gate) for row in wave]
                     results = [future.result() for future in futures]
+                stop_reason = None
                 try:
-                    drain(port, process, events)
+                    if confirm_lost_responses:
+                        unknown_ids = {r["request_id"] for r in results
+                                       if r["outcome"] == "transport_unknown"}
+                        drain(port, process, events, unknown_ids=unknown_ids)
+                    else:
+                        drain(port, process, events)
+                except UnconfirmedRequest:
+                    stop_reason = "request_completion_unconfirmed"
+                    save(output, dict(event="drain_failure", process=alias,
+                                      reason=stop_reason,
+                                      request_ids=sorted(unknown_ids)))
                 except (OSError, HTTPException, ValueError, RuntimeError) as error:
                     save(output, dict(event="drain_failure", process=alias,
                                       exception_type=type(error).__name__))
@@ -189,19 +227,25 @@ def run_process(rows, output, outdir, alias, double):
                     try:
                         server_events = read_events(events)
                         telemetry_stage = "join"
-                        observed = [join_timing(dict(result), server_events) for result in results]
+                        observed = [observer(dict(result), server_events) for result in results]
                     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                         telemetry_error = error
                         save(output, dict(event="server_timing_failure", process=alias,
                                           stage=telemetry_stage, exception_type=type(error).__name__))
-                        observed = [join_timing(dict(result), []) for result in results]
+                        observed = [observer(dict(result), []) for result in results]
                         for result in observed:
                             result["ttft_reason"] = "server_timing_unavailable"
                     for result in observed:
                         result["measurement_kind"] = "double" if double else "model"
                         save(output, dict(result, process=alias))
-                    if telemetry_error is not None and sys.exception() is None:
+                    if telemetry_error is not None and stop_reason is None and sys.exception() is None:
                         raise telemetry_error
+                if stop_reason is not None:
+                    for row in rows[index + size:]:
+                        save(output, dict(row, event="client_attempt", process=alias,
+                                          outcome="not_launched",
+                                          reason=stop_reason))
+                    return stop_reason
                 save(output, dict(event="wave_terminal", process=alias,
                                   phase=wave[0]["phase"], wave=wave[0]["wave"],
                                   evidence_count=wave[0]["evidence_count"], concurrency=size,

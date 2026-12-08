@@ -1,5 +1,6 @@
 """CPU-only tensor/model doubles for exercising production timing boundaries."""
 from contextlib import nullcontext
+import time
 from types import SimpleNamespace
 
 from inference import Inference
@@ -34,11 +35,17 @@ class Tokenizer:
 class Model:
     generation_config = SimpleNamespace(eos_token_id=2)
 
+    def __init__(self, forced_delay=0):
+        self.forced_delay = forced_delay
+
     def generate(self, *, input_ids, attention_mask, generation_config,
-                 use_model_defaults, streamer=None, logits_processor=()):
-        # Synthetic completion only: this double does not simulate logits or GPU work.
+                 streamer=None, logits_processor=()):
+        # Synthetic completion only: exercise the config and optional deadline, not logits.
         text = '{"message":"Synthetic answer.","evidence_used":[]}'
-        tokens = ([ord(c) for c in text] + [2])[:generation_config.max_new_tokens]
+        minimum = getattr(generation_config, "min_new_tokens", 0)
+        if minimum:
+            time.sleep(self.forced_delay)
+        tokens = ([ord(c) for c in text.ljust(minimum)] + [2])[:generation_config.max_new_tokens]
         if streamer:
             streamer.put(input_ids)
             for token in tokens:
@@ -49,9 +56,9 @@ class Model:
 
 class DoubleEngine(Inference):
     """Use real preparation/decoding/telemetry with CPU tensor and model boundaries."""
-    def __init__(self):
+    def __init__(self, *, forced_delay=0):
         self.context_limit, self.system_prompt = 100000, "Synthetic system."
-        self.tokenizer, self.model = Tokenizer(), Model()
+        self.tokenizer, self.model = Tokenizer(), Model(forced_delay)
         self.generation_config = lambda **kw: SimpleNamespace(**kw)
         self.torch = SimpleNamespace(
             tensor=lambda rows, **kw: Tensor(rows), ones_like=lambda inputs: inputs,

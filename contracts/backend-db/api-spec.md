@@ -1,5 +1,7 @@
 # 레플리카 API 명세서: 백엔드 ↔ DB
 
+#121의 분석·색인·스냅샷·게시 SQL 호출과 적용 순서는 [개인화 DB 수명주기 계약](personalization-lifecycle.md)에 정리한다.
+
 기준일 2026-11-01 · DB 담당의 이슈 #25·#26, PR #45·#61과 `main`의 백엔드 구현(#63)을 바탕으로 정리했습니다. 팀 검토를 거쳐 병합하기 전까지는 합의된 규격이 아닙니다.
 
 **[구현]** `main`에 코드가 있고 동작함   **[제안]** 이슈를 근거로 이 문서가 제안한 규격   **[미정]** 아직 정해지지 않음   (표에서 `필수`는 필수 여부)
@@ -44,19 +46,19 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | `create_persona` | `name: str`, `*`, `persona_id: UUID \| None = None` | `Row` | 대화 상대 생성 |
 | `get_persona` | `persona_id: UUID` | `Row` | `active` 상태만 조회 |
 | `list_personas` | `*`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
-| `update_persona_addresses` | `persona_id: UUID \| str`, `fields: PersonaPatch \| Mapping[str, str \| None]` | `Row` | 본인 소유의 `active` 대화 상대 호칭 수정. 생략된 키와 `data_revision`은 보존 |
+| `update_persona_addresses` | `persona_id: UUID \| str`, `*`, `fields: PersonaPatch \| Mapping[str, str \| None]` | `Row` | 본인 소유의 `active` 대화 상대 호칭 수정. 생략된 키와 `data_revision`은 보존. 새 SQL RPC 호출이며 세부 규칙은 [개인화 DB 수명주기 명세](personalization-lifecycle.md)를 따른다 |
 | `create_session` | `persona_id: UUID`, `*`, `ai_notice_ack_at: datetime`, `title: str \| None = None`, `session_id: UUID \| None = None` | `Row` | 같은 사용자의 `active` 대화 상대에만 생성하며, 대화 상대가 없거나 남의 것이면 `NotFoundError`. `ai_notice_ack_at`은 시간대를 포함해야 하고 **현재 시각보다 미래이면 `ValidationError`**. `title` 최대 200자 |
 | `get_session` | `session_id: UUID` | `Row` |  |
 | `list_sessions` | `*`, `persona_id: UUID \| None = None`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
 | `delete_session_rows` | `session_id: UUID` | `None` | DB의 대화방과 턴만 삭제. 파일·계정 삭제 아님. 대화방이 없거나 남의 것이면 `NotFoundError` |
 | `create_chat_turn` | `session_id: UUID`, `turn_id: UUID`, `*`, `input_mode: "text" \| "voice"`, `question: str \| None = None`, `audio_sha256: str \| None = None` | `Row` | 텍스트는 `question` 필수(공백만 불가)이고 `audio_sha256`을 함께 주면 `ValidationError`. **음성은 업로드한 원본 바이트의 SHA-256(소문자 64자리 hex)이 필수**이고 `question`을 함께 주면 `ValidationError`. 대화방이 없거나 남의 것이면 `NotFoundError`. 같은 ID·같은 입력의 재전송은 기존 턴을 재사용하고, **같은 ID에 다른 입력은 `ConflictError`** |
-| `start_chat_stage` | `turn_id: UUID`, `stage: "stt" \| "llm" \| "tts"`, `*`, `model_name: str \| None = None`, `with_audio: bool = False`, `request_id: UUID \| None = None` | `Row` | 단계 실행권 확보. 해당 `*_attempt`(시도 번호)를 반환하며 **확보에 성공한 요청만 외부 호출**. 재시작은 새 시도 번호. **`stage`가 `llm`이면 `model_name`이 필수**(비어 있지 않은 문자열)이고 `stt`·`tts`에서 `model_name`을 넘기면 `ValidationError`. `with_audio`는 음성도 요청할 때. **`request_id`는 `llm`에서만** 줄 수 있고(다른 단계에서 주면 `ValidationError`), 이 시도의 AI 요청 ID를 AI 호출 전에 DB에 먼저 기록해 연결함 |
-| `finish_chat_stage` | `turn_id: UUID`, `stage: "stt" \| "llm" \| "tts"`, `*`, `attempt: int`, `ok: bool`, `text: str \| None = None`, `elapsed_ms: int \| None = None`, `error_code: str \| None = None`, `total_ms: int \| None = None`, `finish_reason: "stop" \| "length" \| None = None`, `request_id: UUID \| None = None` | `Row` | 해당 시도의 `pending` 결과만 저장. 이전 시도의 늦은 결과는 `ConflictError`. `attempt`는 1 이상, `elapsed_ms`는 0 이상, **`ok`가 true인 `stt`·`llm` 단계는 `text`가 비어 있지 않아야 함**. TTS 실패는 완료된 답변 텍스트를 지우지 않음. `finish_reason`은 성공한 `llm`에서만, `request_id`는 `llm`에서만 줄 수 있음. **`request_id`로 연결된 LLM 시도는 성공할 때도 실패할 때도 같은 `request_id`로 마무리해야 하며, 없이 마무리하면 `ConflictError`(`55000`)** (이 검사는 PR #61의 코드와 `infra/supabase/guard_llm_request_id.sql`에 있음) |
+| `start_chat_stage` | `turn_id: UUID`, `stage: "stt" \| "llm" \| "tts"`, `*`, `model_name: str \| None = None`, `with_audio: bool = False`, `request_id: UUID \| None = None`, `expected_turn_no: int \| None = None`, `min_attempt: int \| None = None` | `Row` | 단계 실행권 확보. 해당 `*_attempt`(시도 번호)를 반환하며 **확보에 성공한 요청만 외부 호출**. 재시작은 새 시도 번호. **`stage`가 `llm`이면 `model_name`이 필수**(비어 있지 않은 문자열)이고 `stt`·`tts`에서 `model_name`을 넘기면 `ValidationError`. `with_audio`는 음성도 요청할 때. **`request_id`는 `llm`에서만** 줄 수 있고(다른 단계에서 주면 `ValidationError`), 이 시도의 AI 요청 ID를 AI 호출 전에 DB에 먼저 기록해 연결함 |
+| `finish_chat_stage` | `turn_id: UUID`, `stage: "stt" \| "llm" \| "tts"`, `*`, `attempt: int`, `ok: bool`, `text: str \| None = None`, `elapsed_ms: int \| None = None`, `error_code: str \| None = None`, `total_ms: int \| None = None`, `finish_reason: "stop" \| "length" \| None = None`, `request_id: UUID \| None = None`, `expected_turn_no: int \| None = None` | `Row` | 해당 시도의 `pending` 결과만 저장. 이전 시도의 늦은 결과는 `ConflictError`. `attempt`는 1 이상, `elapsed_ms`는 0 이상, **`ok`가 true인 `stt`·`llm` 단계는 `text`가 비어 있지 않아야 함**. TTS 실패는 완료된 답변 텍스트를 지우지 않음. `finish_reason`은 성공한 `llm`에서만, `request_id`는 `llm`에서만 줄 수 있음. **`request_id`로 연결된 LLM 시도는 성공할 때도 실패할 때도 같은 `request_id`로 마무리해야 하며, 없이 마무리하면 `ConflictError`(`55000`)** (이 검사는 PR #61의 코드와 `infra/supabase/guard_llm_request_id.sql`에 있음) |
 | `expire_chat_stages` | `*`, `started_before: datetime`, `tts_started_before: datetime \| None = None` | `int` | 기준 시각보다 오래 실행 중인 단계를 실패 처리하고 처리한 단계 수를 반환 (예: `tts_timeout`). `tts_started_before`를 주면 TTS 단계에만 그 기준을 쓰고(자동 재시도로 오래 걸리는 TTS를 위한, 더 이른 시각), 주지 않으면 `started_before`를 TTS에도 쓴다. 두 시각 모두 시간대가 있어야 하며 미래일 수 없다. 사용자의 모든 턴이 대상이다. RPC는 두 기준을 항상 명시해 받는 `expire_chat_stages_v2`(기본 인자 없음)를 호출하고, 기존 2인자 `expire_chat_stages`는 구버전 호환을 위해 그대로 둔다. 두 함수 모두 `service_role`만 실행할 수 있다 |
-| `record_turn_total_ms` | `turn_id: UUID`, `stage: "stt" \| "llm" \| "tts"`, `*`, `attempt: int`, `total_ms: int` | `Row` | 요청 전체 소요 시간(NFR-01)을 마지막으로 끝난 단계에 기록. 끝난 최신 시도에만 쓸 수 있고, 이전 시도의 늦은 기록은 `ConflictError`(덮어쓰지 않음) |
+| `record_turn_total_ms` | `turn_id: UUID`, `stage: "stt" \| "llm" \| "tts"`, `*`, `attempt: int`, `total_ms: int`, `expected_turn_no: int \| None = None` | `Row` | 요청 전체 소요 시간(NFR-01)을 마지막으로 끝난 단계에 기록. 끝난 최신 시도에만 쓸 수 있고, 이전 시도의 늦은 기록은 `ConflictError`(덮어쓰지 않음) |
 | `get_turn` | `turn_id: UUID` | `Row` |  |
 | `list_turns` | `session_id: UUID`, `*`, `after_turn_no: int = 0`, `limit: int = 50` | `list[Row]` | `turn_no` 오름차순 커서 조회. 대화방이 없거나 남의 것이면 `NotFoundError` |
-| `get_recent_history` | `session_id: UUID`, `*`, `limit: int = 20`, `before_turn_id: UUID \| None = None` | `list[dict]` | AI에 보낼 이력. 질문·답변이 모두 `done`인 턴만 최근 `limit`(1~20)쌍을 오래된 순으로 `{user, assistant}`로 반환. `before_turn_id`가 있으면 그 턴보다 앞선 것만. 대화방이 없거나 남의 것이면 `NotFoundError` |
+| `get_recent_history` | `session_id: UUID`, `*`, `limit: int = 20`, `before_turn_id: UUID \| None = None`, `expected_turn_no: int \| None = None` | `list[dict]` | AI에 보낼 이력. 질문·답변이 모두 `done`인 턴만 최근 `limit`(1~20)쌍을 오래된 순으로 `{user, assistant}`로 반환. `before_turn_id`가 있으면 그 턴보다 앞선 것만. 대화방이 없거나 남의 것이면 `NotFoundError` |
 
 ### 기록·전사문 함수 (이슈 #9 · #10)
 
@@ -68,14 +70,16 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | `update_record_status` | `record_id: UUID`, `*`, `expected_status: str`, `status: str`, `error_code: str \| None = None` | `Row` | 예상 상태와 일치할 때만 변경. 허용되지 않는 전이(아래 '기록 상태 전이')나 잘못된 상태 이름은 `ValidationError`, 현재 상태가 `expected_status`와 다르면 `ConflictError`. `deleting`으로의 변경은 삭제 요청 함수만 가능. `error_code`는 영문·숫자·`.`·`-`·`_` 1~64자 |
 | `update_record_upload` | `record_id: UUID`, `*`, `expected_updated_at: datetime`, `status: "uploading" \| "uploaded"`, `speakers: Mapping[str, str \| None]`, `error_code: str \| None = None` | `Row` | SQL RPC `update_record_upload`(#121·#124)를 호출해 업로드 확인 단계의 화자·상태·오류를 한 번에 저장(2026-11-24 개발 Supabase에 적용·호출 확인, #124는 2026-11-28 `main`에 병합됨). 기록이 `uploading`이고 `updated_at`이 `expected_updated_at`(파일을 검사하기 전에 읽은 값)과 같을 때만 저장하며, 아니면 `ConflictError`(SQL 55000). `speakers`는 `target_speaker`·`provider_speaker`의 부분 매핑으로 생략한 키는 유지하고 `None`은 지움(각 1~100자). 제공자만 지정하거나 두 역할이 같거나 음성 기록에 화자를 지정하면 `ValidationError`. `error_code`는 `None` 또는 `speaker_required`·`speaker_not_found`·`speaker_not_allowed`이며 `uploaded`로 바꿀 때는 `None`이어야 함. 없거나 삭제 중인 기록은 `NotFoundError` |
 | `create_text_draft` | `record_id: UUID`, `*`, `revision: int`, `content: str`, `text_version_id: UUID \| None = None` | `Row` | 양의 `revision`의 초안 생성. 같은 번호가 있으면 `ConflictError` |
-| `get_text_version` | `text_version_id: UUID` | `Row` |  |
+| `get_text_version` | `text_version_id: UUID`, `*`, `include_content: bool = True` | `Row` | 검토용 본문과 표시 필드를 반환한다. `include_content=False`는 소유권·상태·수정 시각을 확인하는 데 필요한 필드만 읽는다 |
 | `list_text_versions` | `record_id: UUID` | `list[Row]` | `revision` 오름차순 |
-| `edit_text_draft` | `text_version_id: UUID`, `*`, `content: str`, `expected_updated_at: datetime` | `Row` | `draft`이며 수정 시각이 예상과 일치할 때만 편집. `draft`가 아니거나 수정 시각이 다르면 `ConflictError`. 확정본은 덮어쓰지 않고 새 `revision`을 만들어야 함 |
+| `edit_text_draft` | `text_version_id: UUID`, `*`, `content: str`, `expected_updated_at: datetime` | `Row` | 동명 RPC로 최신 `draft`를 잠그고 예상 시각이 일치할 때만 편집. 비초안·구버전·시각 불일치는 `55000`. 확정본은 덮어쓰지 않음 |
+| `confirm_current_record_text` | `text_version_id: Identifier`, `*`, `expected_updated_at: datetime`, `source: ProcessedText` | `Row` | 최신 초안과 수정 시각을 잠금 아래 검사하고 `confirm_record_text_v2` 호출 |
+| `finish_record_processing` | `record_id: Identifier`, `*`, `expected_updated_at: datetime`, `result: ProcessedText \| FailedProcessing` | `Row` | `uploaded`의 수정 시각을 잠금 아래 검사해 최초 초안과 `ready`(텍스트는 자동 확정) 또는 `failed`를 한 트랜잭션에서 저장. 최초 카카오톡 `result.speaker_candidates`는 공백 발화의 화자도 포함하며 `units`와 별도 |
 | `confirm_record_text` | `text_version_id: UUID` | `Row` | 초안을 확정하고 이전 확정본을 `superseded`로 전환 |
 
 ### DB 추가 배포안 (#121 · #124)
 
-`infra/supabase/record_metadata.sql`에 아래 SQL RPC를 구현했다. 원격 적용과 Python 래퍼 연결은 진행 중이다. 백엔드에서 함수 서명을 확인한 뒤 DB 패치, 롤백형 검증, PostgREST 호출 확인, 백엔드 연결 순서로 적용한다.
+`infra/supabase/record_metadata.sql`에 아래 SQL RPC를 구현했고 2026-11-24 개발 Supabase에 적용했다. 원격 롤백형 검증과 PostgREST 호출을 확인했다. `update_persona_addresses`의 Python 호출은 #134, `update_record_upload`의 Python 호출과 업로드 API 연결은 #128에서 제공한다.
 
 모든 RPC는 `service_role`만 실행할 수 있다. `p_user_id`는 백엔드가 검증한 사용자 ID에서 얻고, SQL도 해당 소유자와 부모의 `active` 상태를 검사한다.
 
@@ -92,7 +96,7 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 
 잘못된 인자·최종 화자 조합은 `22023`, 없거나 소유자가 다르거나 삭제 중인 대상은 `P0002`, 상태·수정 시각 충돌은 `55000`이다. 기존 `ValidationError`·`NotFoundError`·`ConflictError` 매핑을 사용한다. 기존 Python 함수와 SQL RPC의 서명은 유지한다.
 
-청크 화자 역할, 텍스트 개정별 확인 연결, 반영 상태, 분석 스냅샷·작업·시도와 게시 검증은 #121·#112·#113의 후속 범위다.
+청크 화자 역할, 텍스트 개정별 확인 연결, 반영 상태, 분석 스냅샷·작업·시도와 게시 검증의 DB·Python 함수는 #134에 구현했다. [개인화 DB 수명주기 명세](personalization-lifecycle.md)의 순서로 호출하며, #112·#113의 서비스 처리 흐름에 연결한다.
 
 ### 말투 프로필·검색 함수 (이슈 #10, 검색은 전용 이슈 없음)
 
@@ -196,7 +200,7 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | guard 확장 | 행 삭제 허용 조건에 '그 기록의 대화 상대를 대상으로 하는 열린 `persona` 작업, 또는 그 기록의 소유자를 대상으로 하는 열린 `account` 작업이 `storage` 단계를 끝냄(`remaining_steps`에 `storage`가 없음)'을 추가합니다. 기존 `record` 작업 조건은 그대로입니다 |
 | 열린 하위 작업의 흡수 | 상위 작업을 요청하면 그 범위의 열린(`pending`·`running`·`failed`) `record` 작업(계정이면 `persona` 작업도)을 상위 작업이 흡수합니다. 흡수된 작업은 `parent_job_id`가 상위 작업을 가리키고 소유 토큰(`lease_token`)이 비워져 이전 시도의 늦은 완료·실패는 `55000`으로 거부되며, worker가 따로 집지 않습니다. 이미 `persona` 작업에 흡수된 `record` 작업은 계정 요청 때 `parent_job_id`를 계정 작업으로 다시 지정하고(`persona` 작업도 계정 작업이 흡수) 상위는 항상 계정 작업 하나로 평탄하게 둡니다. 흡수된 작업의 `manifest` 경로는 상위 작업의 `manifest`에 합칩니다. 그래서 하위 작업이 기록 행을 이미 지운 뒤 `database` 완료 전에 멈췄거나 `failed`여도 그 원본 경로를 상위 `storage` 단계가 지웁니다. 기록 행이 없는 하위 작업의 대화 상대 소속은 그 작업 `manifest`의 `persona_id`로 판정하며 같은 사용자의 범위 안에서만 흡수합니다. 하위 작업의 `manifest`는 상위 `storage`·`database`가 끝나기 전에는 비우지 않습니다. 상위 작업의 `database` 단계가 성공하면 `parent_job_id`가 그 상위 작업인 모든 작업(다시 묶은 것 포함)을 같은 트랜잭션에서 `completed`로 닫고 `manifest`를 비웁니다. 그래서 상위 작업이 `completed`가 된 뒤에는 하위 작업의 `manifest`가 남지 않습니다 |
 | 기록이 없는 대화 상대·계정 | 기록 행이 없어도 흡수한 하위 작업이 남긴 원본 경로가 합친 `manifest`에 있으면 `storage` 단계를 둡니다. 경로가 하나도 없을 때만 `storage` 없이 `database`부터 진행합니다. guard는 기록 행을 지울 때만 작동하므로 기록이 없으면 걸리지 않습니다. 이 상태에서도 Auth 사용자가 먼저 사라질 수 있으며, 그 경우 서버는 합친 `manifest`의 경로부터 이어서 처리합니다(아래 '로그인 계정이 먼저 사라진 작업') |
-| `database` 단계의 삭제 순서 | 하위부터 지웁니다: 검색 조각·텍스트 버전 → 프로필 → 기록 → (대화 상대·계정 삭제일 때) 대화방과 턴 → 대화 상대 행. 프로필은 출처 연결(`profile_sources`)이 지워지기 **전에** 식별하며, `profile_sources`뿐 아니라 #134 스냅샷에 고정된 기록 ID도 함께 써서 새 분석·색인 파생물까지 찾습니다. 기록 삭제 작업은 삭제 대상 기록의 텍스트 버전을 출처로 가진 프로필 버전만 `style_profiles` 행(`content` 포함)까지 지우고, 이 기록과 무관하거나 요청 뒤 새로 만들어져 이 기록을 쓰지 않은 버전은 남깁니다. 대화 상대·계정 삭제는 범위 전체의 프로필을 지웁니다. 이 정리까지 끝나야 `database` 단계가 끝납니다(`stale` 표시만으로는 끝나지 않음). #134가 추가하는 스냅샷·분석 노드·색인·턴 결속도 같은 단계에서 지워야 합니다(#134 병합 뒤 확정) |
+| `database` 단계의 삭제 순서 | 하위부터 지웁니다: 검색 조각·텍스트 버전 → 프로필 → 기록(같은 트랜잭션에서 대화 인용 근거 정리) → (대화 상대·계정 삭제일 때) 대화방과 턴 → 대화 상대 행. 프로필은 출처 연결(`profile_sources`)이 지워지기 **전에** 식별하며, `profile_sources`뿐 아니라 #134 스냅샷에 고정된 기록 ID도 함께 써서 새 분석·색인 파생물까지 찾습니다. 기록 삭제 작업은 삭제 대상 기록의 텍스트 버전을 출처로 가진 프로필 버전만 `style_profiles` 행(`content` 포함)까지 지우고, 이 기록과 무관하거나 요청 뒤 새로 만들어져 이 기록을 쓰지 않은 버전은 남깁니다. 대화 상대·계정 삭제는 범위 전체의 프로필을 지웁니다. 이 정리까지 끝나야 `database` 단계가 끝납니다(`stale` 표시만으로는 끝나지 않음). #134가 추가하는 스냅샷·분석 노드·색인·턴 결속도 같은 단계에서 지워야 합니다(#134 병합 뒤 확정) 기록 행이 삭제되는 트랜잭션에서 해당 소유자 턴의 `evidence.items` 중 같은 `record_id`의 항목만 제거합니다. 남은 항목이 없으면 `status`를 `none`으로 저장합니다. 이력 응답은 준비된 기록의 근거만 노출하고 내부 `record_id`는 반환하지 않습니다. |
 
 #### Auth 삭제와 작업 정리 (제안)
 
@@ -232,26 +236,64 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | 결과 저장 | 해당 단계가 `pending`이고 **현재 시도 번호와 같을 때만**. 아니면 늦은 결과로 거부 |
 | 턴 중복 | 같은 `turn_id`·같은 입력은 재사용, 같은 `turn_id`에 다른 입력은 `ConflictError`, 다른 사용자의 대화방은 `NotFoundError` |
 
+#### #137 STT·LLM 보호 인터페이스 (미배포)
+
+| Python 추가 인자 | RPC와 인자 (선언 순서) |
+|---|---|
+| `start_chat_stage`: `expected_turn_no: int \| None = None`, `min_attempt: int \| None = None` | `start_chat_input_guarded(p_user_id uuid, p_turn_id uuid, p_expected_turn_no bigint, p_stage text, p_min_attempt integer, p_model_name text, p_with_audio boolean, p_request_id uuid)` — `stt`/`llm`; LLM은 `request_id` 필수 |
+| `finish_chat_stage`: `expected_turn_no: int \| None = None` | `finish_chat_stt_guarded(p_user_id uuid, p_turn_id uuid, p_expected_turn_no bigint, p_attempt integer, p_ok boolean, p_text text, p_ms integer, p_error_code text)` — STT 성공·실패 |
+| `record_turn_total_ms`: `expected_turn_no: int \| None = None` | `record_chat_llm_total_guarded(p_user_id uuid, p_turn_id uuid, p_expected_turn_no bigint, p_attempt integer, p_total_ms integer)` — 텍스트 LLM |
+| `get_recent_history`: `expected_turn_no: int \| None = None` | 기존 조회. `before_turn_id`의 행이 기대 순번과 다르면 이력 본조회 전에 거절 |
+
+| 항목 | 규칙 |
+|---|---|
+| 반환·권한 | 쓰기 RPC 세 개 모두 `chat_turns`, `service_role` 전용 |
+| 시작·완료 | 잠금 아래 `turn_no` 확인. 시작은 현재 시도 `>= min_attempt`, STT 완료·텍스트 시간은 정확한 시도. LLM 완료·복구는 기존 요청 ID·시도 대조 유지 |
+| 배포 순서 (제안) | 기존 선행 정의 → `20261205105400_tts_turn_incarnation.sql` → `20261205123000_input_turn_incarnation.sql` → RPC 서명·권한·캐시 확인 → 새 백엔드 |
+| 호환 한계 | 기존 서명 유지. 새 경로는 RPC 오류나 미등록 시 기존 쓰기로 돌아가지 않음. 구 백엔드 요청이 남아 있으면 전체 보호를 보장하지 않음 |
+| 만료·TTS | 사용자 전체 만료 및 기존 TTS 전용 RPC 유지 |
+
 #### 텍스트 턴의 호출 순서
 
 ```
 create_chat_turn(session_id, turn_id, input_mode="text", question=…)
-→ start_chat_stage(turn_id, "llm", model_name=…, request_id=…)   # 실행권 확보에 성공한 경우에만 AI 호출. request_id는 AI 호출 전에 DB에 먼저 기록
-→ get_recent_history(session_id, before_turn_id=turn_id)         # AI에 보낼 최근 완결 20쌍
+→ get_recent_history(session_id, before_turn_id=turn_id, expected_turn_no=최초 순번)
+→ start_chat_stage(turn_id, "llm", model_name=…, request_id=…, expected_turn_no=최초 순번, min_attempt=조회한 LLM 시도)
 → (AI 호출, 같은 request_id)
 → finish_chat_stage(turn_id, "llm", attempt=claimed["llm_attempt"], ok=True, text=…, elapsed_ms=…, finish_reason=…, request_id=…)
    # AI가 실패하면 ok=False, error_code=…로, 같은 request_id를 넣어 마무리
-→ record_turn_total_ms(turn_id, "llm", attempt, total_ms)
+→ record_turn_total_ms(turn_id, "llm", attempt=받은 시도, total_ms=…, expected_turn_no=최초 순번)
 ```
+
+#### #137 TTS 쓰기 계약 (로컬 제안, 미배포)
+
+| 백엔드 호출 (`stage="tts"`) | 전용 RPC | 잠금 아래 검사 |
+|---|---|---|
+| `start_chat_stage(..., expected_turn_no, min_attempt)` | `start_chat_tts_guarded(uuid, uuid, bigint, integer)` | 소유자·활성 페르소나·`turn_no` 일치, 현재 번호 `>= min_attempt`, 답변 완료, TTS 시작 가능 상태 |
+| `finish_chat_stage(..., expected_turn_no, attempt, ok, elapsed_ms, error_code)` | `finish_chat_tts_guarded(uuid, uuid, bigint, integer, boolean, integer, text)` | 같은 행·정확한 `attempt`·`pending`; 성공 `ready`, 실패 `failed` |
+| `record_turn_total_ms(..., expected_turn_no, attempt, total_ms)` | `record_chat_tts_total_guarded(uuid, uuid, bigint, integer, integer)` | 같은 행·정확한 최종 시도, 완료 상태, 기존 값과 같은 시간만 재기록 허용 |
+
+| 적용 항목 | 로컬 제안 |
+|---|---|
+| 공통 인자·반환 | `p_user_id`, `p_turn_id`, `p_expected_turn_no`; 반환 `chat_turns` |
+| 생성 건 불일치 | `55000` → `ConflictError`; 보호 없는 호출로 재시도하지 않음 |
+| 실행 권한 | `service_role`만; 기존 RPC 권한·서명은 유지 |
+| 배포 순서 | 별도 승인 후 선행 SQL 확인 → `20261205105400_tts_turn_incarnation.sql` 적용 → PostgREST 캐시·서명·권한 확인 → 새 백엔드 적용 |
+| 혼용·되돌림 | 구 백엔드는 기존 RPC를 계속 사용하므로 혼용 및 구 버전 복귀 중에는 전체 쓰기 보호를 보장하지 않음. 보호 적용 전 구 인스턴스와 진행 요청을 정리 |
+| 새 RPC 미배포 | 새 백엔드에서 새 TTS 실행권을 얻지 못함. 기존 RPC 대체 호출 없음 |
 
 #### 음성 턴의 호출 순서
 
 ```
 create_chat_turn(session_id, turn_id, input_mode="voice", audio_sha256=…)
-→ start_chat_stage(turn_id, "stt") → (STT) → finish_chat_stage(turn_id, "stt", attempt, ok, text=전사문, elapsed_ms)
-→ start_chat_stage(turn_id, "llm", model_name=…, with_audio=True, request_id=…) → get_recent_history(…) → (AI 호출, 같은 request_id) → finish_chat_stage(…, "llm", …, request_id=…)
-→ start_chat_stage(turn_id, "tts") → (TTS) → finish_chat_stage(…, "tts", …)    # 실패해도 답변 텍스트 유지
-→ record_turn_total_ms(turn_id, 마지막으로 실행한 단계, attempt, total_ms)
+→ start_chat_stage(turn_id, "stt", expected_turn_no=최초 순번, min_attempt=조회한 STT 시도)
+→ (STT) → finish_chat_stage(turn_id, "stt", attempt=받은 시도, ok=…, expected_turn_no=최초 순번, …)
+→ get_recent_history(session_id, before_turn_id=turn_id, expected_turn_no=최초 순번)
+→ start_chat_stage(turn_id, "llm", model_name=…, with_audio=True, request_id=…, expected_turn_no=최초 순번, min_attempt=조회한 LLM 시도)
+→ (AI 호출, 같은 request_id) → finish_chat_stage(…, "llm", …, request_id=…)
+→ start_chat_stage(turn_id, "tts", expected_turn_no=조회한 번호, min_attempt=조회한 TTS 시도)
+→ (TTS) → finish_chat_stage(…, "tts", expected_turn_no=같은 번호, attempt=받은 시도, …)
+→ record_turn_total_ms(turn_id, "tts", expected_turn_no=같은 번호, attempt=받은 시도, total_ms=…)
 ```
 
 #### 기록 상태 전이 (`update_record_status`)
@@ -438,7 +480,7 @@ DB 모듈이 어떤 조건에서 어떤 예외를 던지는지 코드 기준으�
 | `NotFoundError` | `P0002` | 대상이 없거나, 다른 사용자 소유이거나, 삭제 중이라 보이지 않음. `get_*`, `create_session`의 대화 상대, `create_chat_turn`·`list_turns`·`delete_session_rows`의 대화방, 삭제 중인 기록(`get_record`). **없음과 남의 것을 구분하지 않음** | 404 | `NOT_FOUND` | `찾을 수 없는 항목이에요. 목록을 새로고침해 주세요.` | false | 목록 새로고침 | 구현 |
 | `ConflictError` | `55000` | 이미 실행 중이거나 끝난 단계를 다시 시작 (`start_chat_stage`), 이전 시도의 늦은 결과 저장 (`finish_chat_stage`), `request_id`로 연결된 LLM 시도를 `request_id` 없이 마무리 (`finish_chat_stage`, 백엔드 호출 오류) | 409 | `CONFLICT` | `이미 처리 중이거나 상태가 바뀌었어요. 새로고침 후 다시 시도해 주세요.` | false | 해당 턴 상태 다시 조회 | 구현 |
 | `ConflictError` | 코드 없음 (수정 대상 행이 비어 있음) | 기록의 현재 상태가 `expected_status`와 다름 (`update_record_status`), 삭제하려던 대화방이 이미 사라짐 (`delete_session_rows`) | 409 | `CONFLICT` | `이미 처리 중이거나 상태가 바뀌었어요. 새로고침 후 다시 시도해 주세요.` | false | 기록·대화 상태 다시 조회 | 규칙 구현, API 미구현 (`update_record_status`·`delete_session_rows`를 쓰는 API 없음) |
-| `ConflictError` | 코드 없음 | 전사문 수정 시 `draft`가 아니거나 수정 시각이 다름 (`edit_text_draft`) | 409 | `EDIT_CONFLICT` | `다른 곳에서 먼저 수정되었거나 이미 확정된 내용이에요. 최신 내용을 불러와 확인해 주세요.` | false | 최신 내용을 불러오고 입력한 내용은 유지 | 미연결 (`EDIT_CONFLICT`는 HTTP API에 없음. `edit_text_draft`를 쓰는 API도 없음. 제안·후속 연동) |
+| `ConflictError` | `55000` | 전사문 수정 시 최신 `draft`가 아니거나 수정 시각이 다름 (`edit_text_draft`) | 409 | `EDIT_CONFLICT` | `다른 곳에서 먼저 수정되었거나 이미 확정된 내용이에요. 최신 내용을 불러와 확인해 주세요.` | false | 최신 내용을 불러오고 입력한 내용은 유지 | E3 로컬 구현 |
 | `ConflictError` | `23505` (`23503`) | 이미 있는 `revision` 또는 ID로 생성 (`create_text_draft`, 일반 생성 함수의 중복 INSERT) | 409 | `CONFLICT` | `이미 처리 중이거나 상태가 바뀌었어요. 새로고침 후 다시 시도해 주세요.` | false | 해당 ID로 먼저 조회 | 구현 (예: 같은 `persona_id`로 대화 상대 생성은 409 `CONFLICT`) |
 | `ConflictError` | `55000` | 입력이 바뀐 뒤 프로필 발행 (`publish_style_profile`의 `source_revision` 불일치) | - | - | 미정 | - | 프로필을 발행하지 않음. 자동 재분석 없이 사용자 재요청으로 새 자료 개정에서 처음부터 분석 (`contracts/backend-ai/api-spec.md` 2장). 앱에 알리는 방식은 미정이며 #10(전사문 확정·프로필 생성 상태 표시) 구현 때 앱·백엔드 담당이 정함 | 미연결 (`publish_style_profile`을 쓰는 API 없음. 고도화 1) |
 | `PermissionDeniedError` | HTTP 403, `42501` | DB 권한 설정과 서버 설정 불일치 | 500 | `INTERNAL_ERROR` | `서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.` | false | 원인은 서버 로그에만 기록, 경보 | 구현 |
@@ -454,3 +496,28 @@ DB 모듈이 어떤 조건에서 어떤 예외를 던지는지 코드 기준으�
 삭제 요청의 중복(같은 기록에 다시 요청)은 오류가 아니라 **같은 삭제 작업을 돌려줍니다.**
 
 `finish_chat_stage`의 `error_code`로 DB에 기록하는 AI·STT·TTS 실패 코드는 앱↔백엔드 규격 문서 3장의 'DB 기록 `error_code`' 열과 같은 규칙(영문 소문자·밑줄)을 따릅니다 (예: `llm_timeout`, `tts_provider_error`).
+
+
+### 개인화 Python 함수 (#121)
+
+[개인화 DB 수명주기 명세](personalization-lifecycle.md)의 SQL 호출을 UserDatabase에서 제공한다.
+
+| 함수 | 인자 | 반환 | 동작 |
+|---|---|---|---|
+| `confirm_record_text_v2` | `text_version_id: Identifier`, `*`, `source_format: str`, `units: Sequence[Mapping[str, Any]]`, `speakers: Mapping[str, str \| None]` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `capture_personalization_snapshot` | `persona_id: Identifier`, `*`, `snapshot_id: Identifier`, `masking_policy_version: str` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `advance_personalization_source` | `persona_id: Identifier`, `*`, `expected_stamp: Identifier` | `str` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `start_profile_analysis` | `snapshot_id: Identifier`, `*`, `operation_id: Identifier`, `deadline: datetime`, `runtime: Mapping[str, Any]` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `start_profile_analysis_node` | `operation_id: Identifier`, `*`, `attempt: int`, `node_id: Identifier`, `request_id: Identifier`, `kind: str`, `ranges: Sequence[Mapping[str, Any]]`, `children: Sequence[Identifier]` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `finish_profile_analysis_node` | `operation_id: Identifier`, `*`, `attempt: int`, `node_id: Identifier`, `request_id: Identifier`, `runtime: Mapping[str, Any]`, `status: str`, `content: Mapping[str, Any] \| None = None`, `model_name: str \| None = None`, `error_code: str \| None = None` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `publish_analysis_profile` | `operation_id: Identifier`, `*`, `attempt: int`, `root_node_id: Identifier` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `get_profile_analysis_result` | `operation_id: Identifier`, `*`, `attempt: int` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `start_record_index_build` | `snapshot_id: Identifier`, `*`, `build_id: Identifier`, `embedding_model: str`, `embedding_revision: str`, `dimensions: int` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `append_record_index_chunks` | `build_id: Identifier`, `*`, `chunks: Sequence[Mapping[str, Any]]` | `int` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `activate_record_index_build` | `build_id: Identifier` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `fail_record_index_build` | `build_id: Identifier` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `read_persona_context` | `persona_id: Identifier`, `*`, `embedding_model: str`, `embedding_revision: str`, `query_embedding: Sequence[float]`, `limit: int = 10`, `min_similarity: float = 0.5` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `get_record_reflection` | `record_id: Identifier` | `str` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `bind_persona_chat_turn` | `turn_id: Identifier`, `*`, `request_id: Identifier`, `snapshot_id: Identifier`, `build_id: Identifier`, `profile_id: Identifier` | `Row` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `check_persona_chat_turn` | `turn_id: Identifier`, `*`, `request_id: Identifier`, `attempt: int` | `bool` | 새 SQL RPC 호출. 세부 규칙은 개인화 DB 수명주기 명세를 따른다. |
+| `finish_persona_chat_turn` | `turn_id: Identifier`, `*`, `request_id: Identifier`, `attempt: int`, `ok: bool`, `text: str \| None = None`, `elapsed_ms: int \| None = None`, `error_code: str \| None = None`, `total_ms: int \| None = None`, `finish_reason: str \| None = None`, `evidence: ReplyEvidence \| None = None` | `Row` | 근거가 있으면 `finish_persona_chat_turn_with_evidence`가 답변과 같은 트랜잭션에 저장한다. 나머지는 기존 RPC를 사용한다. |

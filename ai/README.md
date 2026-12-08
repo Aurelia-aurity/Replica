@@ -95,6 +95,8 @@ python3 -m unittest discover -s ai/tests -p 'test_profile_*.py' -v
 
 기존 Python 3.12.15 CPU 환경에서 실제 로컬 모델을 실행했습니다. 설치된 sentence-transformers 5.1.2, transformers 4.57.1, torch 2.7.1, numpy 2.2.6을 사용했습니다. 합성 문서·질의 입력에서 유한하고 정규화된 벡터, 반복 질의의 일치, 원문 구간 복원, 긴 입력의 한도 내 분할, 초과 질의 거부와 네트워크 연결 없음이 확인됐습니다. 실행한 로컬 디렉터리의 필수 런타임 파일 9개는 지정 공개 버전의 파일 해시와 대조해 일치했습니다. 여기에는 2.27 GB `model.safetensors` 가중치 파일도 포함됩니다. 그래도 반환 provenance는 `actual_revision=None`, `identity_status=unverified_local_directory`로 남으므로 일반적인 디렉터리 신원 검증이나 전체 저장소 검증으로 볼 수 없습니다. 검색 품질·임계값·용량·DB 연동도 확인하지 않았습니다.
 
+백엔드 검색과 향후 E4 색인 작업은 같은 `LocalEncoder`를 사용합니다. [백엔드 설정](../backend/README.md)의 승인 목록과 로컬 파일을 대조한 뒤에만 리비전을 확인된 값으로 반환합니다. `LocalEncoder`를 직접 호출할 때의 미검증 출처 표시는 그대로입니다. GPU 생성 서버에는 임베딩 요청을 보내지 않습니다.
+
 집중 단위 검사는 저장소 루트에서 실행합니다.
 
 ```bash
@@ -272,7 +274,7 @@ cover auth ordering, private logs, shared slots and disconnect/504 recovery.
   ```
 
   이 절차는 아직 수행하지 않았습니다. 통합 배포에서는 준비 상태가 된 뒤 `/readyz`를 확인하고 허용된 합성 persona 요청을 보냅니다. 응답의 `model_name`이 설정한 모델 ID와 정확히 일치하는지도 확인합니다. 응답에는 revision이 없으므로 로컬 스냅샷에서 따로 검증해야 합니다. backend의 모델 불일치 경고는 해당 배포에 실제 구현된 내용을 확인해 점검합니다. 이 기준 브랜치에서 경고의 이름이나 구현을 전제하지 않습니다. 담당자 합의와 실 GPU/backend 배포 검증은 완료되지 않았습니다. 자동 재시도나 fallback은 없습니다.
-- HTTP 템플릿은 `enable_thinking=False`, 생성은 greedy(`do_sample=False`, 새 `GenerationConfig`, `use_model_defaults=False`)입니다. CLI의 `enable_thinking`은 선택적 설정이며, 이 필드가 없는 기존 CLI 설정은 기존 템플릿 호출을 유지합니다.
+- 기본 응답 HTTP 템플릿은 `enable_thinking=False`, `return_dict=False`로 토큰 ID 목록을 반환합니다. HTTP와 CLI는 요청별 `GenerationConfig`로 greedy 생성(`do_sample=False`)을 유지하며, 체크포인트 기본값은 BOS·EOS·PAD·decoder-start 토큰에 한해 폴백으로 사용합니다. CLI의 `enable_thinking`은 선택적 설정입니다.
 - 요청은 `Content-Type: application/json`인 비압축 UTF-8 JSON이며, `Content-Length`가 필요합니다. 압축·chunked 전송은 지원하지 않고 400으로 거부합니다. 모든 요청에 `request_id`, `message`, `history`, `max_new_tokens`가 필요하며 임의 필드는 거부합니다.
 - 판정 순서는 원시 바이트 413 → 서비스 인증 401/403 → 파싱·구조·타입·UUID·범위·공백·미정의 필드 400 → 파싱된 문자·이력 쌍 수 413 → 모델 준비 503 → 축소 후 문맥 422 → 원자적 수락 409/429입니다. 원시 본문은 262144바이트, 각 텍스트는 16000 Unicode code point, 이력은 20쌍, 출력 예산은 1~1024입니다. 오류 코드는 계약 예제의 고정 메시지를 사용하며 안전하게 검증한 요청 ID를 반환합니다. 인증 거부·파싱 전 원시 거부·깨진 JSON·잘못되거나 누락된 ID는 `null`입니다.
 - 서버는 `Connection: close` 응답을 먼저 보내고 송신 방향을 닫은 뒤, 읽지 않은 요청 바이트를 최대 `RAW_LIMIT`(262144바이트, 256 KiB)까지 읽어 버립니다. 클라이언트가 연결을 닫지 않으면 이 작업이 핸들러 스레드를 점유할 수 있습니다. 1초는 이때 적용하는 전체 읽기 예산이며, 요청별 응답 지연이나 추론 슬롯 점유 시간, 실제 TCP 종료 시각을 보장하지 않습니다.
@@ -339,3 +341,7 @@ python3 ai/scripts/smoke_baseline.py --help
 ```
 
 GPU 없는 테스트는 가짜 tokenizer·생성기와 실제 loopback HTTP를 사용합니다. 판정 순서, 계약 예제, ID 반환, 동시 수락, 연결 종료/504 뒤 슬롯 유지, 이력 축소, 빈 출력, length, 백그라운드 준비 상태와 합성 smoke 경로를 검사합니다. CUDA 동기화 호출 검사는 mock이며 실제 GPU 계산 종료를 측정한 것이 아닙니다. 위 테스트·구문·도움말과 학교 GPU smoke 1회 외에 지연 분포·품질·메모리 사용량·장시간 운영은 **미검증**입니다.
+
+## E4 프로필 서빙 (#137)
+
+분석·병합에는 `python src/server.py --mode profile-awq --model-path <로컬-모델-스냅샷> --port <포트> --deadline-seconds <초>`를 사용한다. 오프라인 환경 변수 `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `VLLM_NO_USAGE_STATS=1`을 설정한다. `Qwen/Qwen3-32B-AWQ`의 리비전은 `src/profile_model.py`에 명시한다. 모델과 토크나이저는 같은 스냅샷을 사용한다. 이 모드는 분석·병합만 제공하고 `v2`로 입력을 구성하며 `s3c` 정규화 뒤 출력을 검증한다. 대화 답변은 별도 `--mode persona`의 `Qwen/Qwen3-8B`를 유지한다.

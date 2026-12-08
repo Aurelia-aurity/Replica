@@ -106,6 +106,16 @@ def load_runtime(settings):
             local_files_only=True, trust_remote_code=False, use_safetensors=True,
             attn_implementation="eager", **revision_options)
         model.eval()
+        # Newer Transformers always fills unset request fields from the model.
+        # This runtime owns the model: keep only the special-token fallbacks
+        # that the legacy use_model_defaults=False path allowed.
+        checkpoint = model.generation_config
+        model.generation_config = GenerationConfig(
+            bos_token_id=checkpoint.bos_token_id,
+            eos_token_id=checkpoint.eos_token_id,
+            pad_token_id=checkpoint.pad_token_id,
+            decoder_start_token_id=checkpoint.decoder_start_token_id,
+        )
     except Exception:
         raise BaselineError("LOAD") from None
     try:
@@ -144,7 +154,7 @@ def infer(settings):
         raise BaselineError("INPUT") from None
     try:
         with torch.inference_mode():
-            outputs = model.generate(**inputs, generation_config=generation, use_model_defaults=False)
+            outputs = model.generate(**inputs, generation_config=generation)
         return tokenizer.decode(outputs[0, input_length:], skip_special_tokens=True)
     except Exception:
         raise BaselineError("GENERATE") from None

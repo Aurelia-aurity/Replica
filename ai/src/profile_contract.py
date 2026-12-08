@@ -66,25 +66,30 @@ def integer(value: JSON) -> int:
     return int(value)
 
 
-def strings(value: JSON) -> tuple[str, ...]:
+def strings(value: JSON, *, dedupe: bool = False) -> tuple[str, ...]:
     if not isinstance(value, list):
         raise ProfileError("shape")
     items = tuple(text(item) for item in value)
+    if dedupe:
+        items = tuple(dict.fromkeys(items))
     if len(set(items)) != len(items):
         raise ProfileError("shape")
     return items
 
 
-def parse_profile(value: JSON) -> ProfileContent:
+def parse_profile(value: JSON, *, dedupe: bool = False) -> ProfileContent:
     data = fields(value, {"schema_version", "speech_style", "conversation_habits", "limitations"})
     if integer(data["schema_version"]) != 1:
         raise ProfileError("shape")
     speech = fields(data["speech_style"],
                     {"tone", "address_terms", "sentence_endings", "frequent_expressions"})
     return ProfileContent(
-        SpeechStyle(strings(speech["tone"]), strings(speech["address_terms"]),
-                    strings(speech["sentence_endings"]), strings(speech["frequent_expressions"])),
-        strings(data["conversation_habits"]), strings(data["limitations"]))
+        SpeechStyle(strings(speech["tone"], dedupe=dedupe),
+                    strings(speech["address_terms"], dedupe=dedupe),
+                    strings(speech["sentence_endings"], dedupe=dedupe),
+                    strings(speech["frequent_expressions"], dedupe=dedupe)),
+        strings(data["conversation_habits"], dedupe=dedupe),
+        strings(data["limitations"], dedupe=dedupe))
 
 
 def profile_fits(content: ProfileContent) -> bool:
@@ -148,8 +153,20 @@ def profile_body(content: ProfileContent) -> ProfileBody:
         "limitations": list(content.limitations)}
 
 
-def parse_output(raw: str) -> ProfileContent:
-    content = parse_profile(decode_json(raw))
+def parse_model_profile(value: JSON) -> ProfileContent:
+    """Relocate misplaced model fields without overriding either location."""
+    if isinstance(value, dict) and isinstance(style := value.get("speech_style"), dict):
+        moved = {key: style[key] for key in ("conversation_habits", "limitations")
+                 if key not in value and key in style}
+        if moved:
+            value = {**value, **moved, "speech_style": {
+                key: item for key, item in style.items() if key not in moved}}
+    return parse_profile(value, dedupe=True)
+
+
+def parse_output(raw: str, *, model_output: bool = False) -> ProfileContent:
+    value = decode_json(raw)
+    content = parse_model_profile(value) if model_output else parse_profile(value)
     if not profile_fits(content):
         raise ProfileError("output")
     return content

@@ -51,8 +51,8 @@
 | POST | [`/records/{record_id}/text-versions`](#a-textver-create) | 새 텍스트 초안 만들기 | 제안 | 고도화 1 · #10 |
 | PATCH | [`/text-versions/{text_version_id}`](#a-textver-edit) | 전사문 수정 | 제안 | 고도화 1 · #10 |
 | POST | [`/text-versions/{text_version_id}/confirm`](#a-textver-confirm) | 전사문 확정 | 제안 | 고도화 1·2 · #10 |
-| GET | [`/personas/{persona_id}/style-profile`](#a-profile) | 현재 말투 프로필·분석 상태 조회 | 제안 | 고도화 1 · #10, #113 |
-| POST | [`/personas/{persona_id}/style-profile/analysis`](#a-analysis) | 말투 프로필 분석 시작·재요청 | 제안 | 고도화 1 · #113 |
+| GET | [`/personas/{persona_id}/style-profile`](#a-profile) | 현재 말투 프로필·분석 상태 조회 | 로컬 구현 | 고도화 1 · #10, #113 |
+| POST | [`/personas/{persona_id}/style-profile/analysis`](#a-analysis) | 말투 프로필 분석 접수·재요청 | 로컬 구현(기본 비활성) | 고도화 1 · #113 |
 | DELETE | [`/records/{record_id}`](#a-record-del) | 기록 삭제 요청 | 구현 | 고도화 2 · #11, #123 |
 | DELETE | [`/personas/{persona_id}`](#a-persona-del) | 대화 상대 삭제 요청 | 구현 | 고도화 2 · #123 |
 | GET | [`/deletion-jobs · /deletion-jobs/{job_id}`](#a-jobs) | 삭제 진행·부분 실패 확인 | 구현 | 고도화 2 · #11, #123 |
@@ -138,7 +138,9 @@
 | content | string | 전사문·텍스트 (비어 있지 않음) |
 | status | string | `draft` · `confirmed` · `superseded` |
 | confirmed_at | datetime \| null | 확정 시각 (`confirmed`일 때 필수) |
-| created_at, updated_at | datetime | 생성·수정 시각 |
+| updated_at | datetime | 수정 시각. 편집과 확정의 경합 확인에 사용 |
+
+응답에 `segments`나 DB 내부 필드는 포함하지 않습니다.
 
 #### 말투 프로필 객체
 
@@ -393,7 +395,7 @@ STT 또는 LLM 단계가 실패하면 200이 아니라 오류로 응답하고, �
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | baseline · #7, UC-02 ("원하면 음성 재생") |
-| 내부 호출 | 새 단계 실행(`tts_status`가 없거나 `failed`): DB `start_chat_stage(turn_id, 'tts')` → TTS → `finish_chat_stage('tts')` → `record_turn_total_ms`. 재합성(`tts_status = ready`): DB 호출 없이 TTS만 호출하며 상태·시도 번호·시간 기록을 바꾸지 않음 |
+| 내부 호출 (#137 로컬 제안) | 새 단계 실행(`tts_status`가 없거나 `failed`): `start_chat_tts_guarded` → TTS → `finish_chat_tts_guarded` → `record_chat_tts_total_guarded`. 재합성(`tts_status = ready`): 저장 답변을 합성하고 같은 턴인지 다시 조회하며, 상태·시도 번호·시간을 쓰지 않음 |
 
 텍스트 대화의 "음성 재생"과, 음성 대화에서 TTS만 실패한 뒤의 재시도에 씁니다. 합성 중인 턴, 답변이 아직 없는 턴에 요청하면 409를 돌려줍니다. 합성이 실패하면 200이 아니라 502 `TTS_FAILED`를 돌려주고, 답변 텍스트는 그대로 남습니다.
 
@@ -710,13 +712,13 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #9 |
-| 내부 호출 | DB `update_record_upload(record_id, expected_updated_at, status='uploaded', speakers, error_code=None)`(#124. 검증한 최종 화자·`uploaded` 상태·오류 해제를 한 번에 저장). 이 API는 여기까지만 하며 확정·색인·분석은 후속 작업입니다 |
+| 내부 호출 | `update_record_upload`로 검증한 화자와 `uploaded`를 저장한 뒤 `finish_record_processing`으로 최초 전사 결과를 저장합니다 |
 
-이후 `processing`, `ready`, `failed`로의 상태 변경은 서버가 처리하고 앱은 기록 조회로 확인합니다. 텍스트 기록은 서버가 파일 전체를 읽어 파싱하므로 이 호출에 시간이 걸릴 수 있습니다. 앱의 대기 시간은 #96 측정 뒤 정하며 이 계약에서는 정하지 않습니다.
+E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응답은 `ready` 또는 `failed`일 수 있고, 같은 처리가 진행 중이면 `uploaded`일 수 있습니다. `uploaded`에서 처리가 중단되면 같은 완료 요청으로 재개할 수 있습니다. 앱은 기록 조회로 상태를 확인합니다. 영속 작업 큐는 E4 범위입니다.
 
 서버는 Storage에 원본이 있고 `size_bytes`와 같은지 확인한 뒤 `uploaded`로 바꿉니다. 원본이 없으면 409 `UPLOAD_MISSING`, 원본은 있지만 크기가 `size_bytes`와 다르면 409 `UPLOAD_SIZE_MISMATCH`입니다(제안). 복구 절차는 두 경우가 다릅니다(아래 '기록 파일 업로드'의 '끊긴 전송·응답 유실'). 이미 `uploaded` 이후 상태인 기록에 다시 호출하면(응답을 받지 못해 재호출한 경우) 200으로 현재 기록을 그대로 돌려줍니다. 다만 200은 본문이 없거나 화자 키를 생략했거나 보낸 값(앞뒤 공백 제거)이 저장된 확정값과 같을 때만이며, 저장된 확정값과 다른 화자 값을 보내면 409 `CONFLICT`입니다(제안. 앱 담당이 동의했고 DB 담당이 개발 환경에서 확인했으며 PM 승인 전). 동시에 다른 요청이 먼저 다른 화자로 확정한 경우도 같습니다. 완료 검증까지 마친 요청이 저장 직전에 충돌했다면, 그때 적용한 최종 화자 쌍(본문에서 생략한 키는 예약값)이 새로 확정된 값과 다를 때 본문이 없었어도 409입니다(같은 쌍이면 200). 명시적 `null`은 '없음'이므로 저장값이 있으면 409입니다. 확정된 화자는 이 호출로 바꾸지 않으며(확정 뒤 변경은 #10), 호출한 쪽이 고른 화자가 저장된 것으로 오인하지 않도록 하기 위한 규칙입니다.
 
-이 호출이 하는 일은 검증과 `uploaded` 표시까지이며, `uploaded`는 마스킹·확정·색인·분석·반영이 끝났다는 뜻이 아닙니다. 아래는 후속 작업(#10·#112·#113·#122)이 이어서 처리할 흐름입니다. **텍스트 기록**은 서버가 본문을 처리해 `revision 1`을 만들고 **자동으로 확정**한 뒤 색인과 말투 프로필 분석을 이어서 수행합니다. 자동 확정은 텍스트 기록의 최초 `revision 1`에만 적용하며 화자 확인을 대신하지 않습니다. 카카오톡 기록은 화자 확인이 끝나 `uploaded`가 된 뒤에만 자동 확정·색인·분석을 시작하고, 확인 전 기록은 `reflected`로 표시되지 않습니다. 이후 텍스트 초안(`revision 2` 이상)은 앱이 확정 API로 명시 확정하며, 카카오톡 기록이면 화자 확인이 승계되어야 확정되고 승계되지 않으면 색인·분석을 시작하지 않습니다(아래 '화자 확인의 적용 범위'). **음성 기록**은 STT로 `revision 1` 초안을 만들고, 사용자가 앱에서 확인·수정해 확정(`confirm`)하면 같은 후속을 수행합니다. 반영 진행은 기록 객체의 `reflection_status`로 확인합니다. 텍스트 자동 확정·색인·분석도 저장·임베딩 전에 마스킹(`contracts/backend-ai/api-spec.md`의 '기록 민감정보 마스킹')을 거쳐야 합니다. 마스킹 구현 담당과 진행 조건은 #74에서 정하며, 정해지기 전에는 합성 자료나 공유 권한이 확인된 자료로만 검증합니다.
+**텍스트 기록**은 화자 검증을 통과한 뒤 `revision 1`을 만들고 자동 확정합니다. **음성 기록**은 STT로 `revision 1`을 만들되 `draft`로 남깁니다. 두 경로 모두 초안 생성과 `ready` 기록은 한 트랜잭션입니다. 원본 읽기·텍스트 처리·STT 실패는 각각 `record_source_unavailable`, `record_invalid_text`, `record_stt_failed` 중 하나를 `error_code`에 남기고 기록은 `failed`가 됩니다. 확정은 개인화 반영이 아니며 마스킹·색인·프로필 분석은 여기서 수행하지 않습니다. 정책 합의 전에는 합성 자료로만 검증합니다.
 
 ##### 요청
 
@@ -768,9 +770,9 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 항목 | 내용 |
 |---|---|
 | 적용 대상 | 확인은 **그 기록의 최초 업로드**와 그 파일에서 만든 텍스트 `revision 1`, 그리고 기록 안의 화자(파일에 표시된 문자열)에 연결됩니다. 다른 기록과 다른 대화 상대에는 적용되지 않고, 표시 문자열을 사람·계정을 가리키는 전역 ID로 쓰지 않습니다 |
-| 최초 확정 | `/uploaded`에서 위 검증을 통과한 값이 곧 확인입니다. 이 값으로 `revision 1`을 자동 확정하고 색인·분석을 시작합니다(자동 확정·색인·분석은 후속 작업이며, `/uploaded`는 확인값을 저장하고 `uploaded`로 표시하는 데까지입니다) |
+| 최초 확정 | `/uploaded`에서 검증을 통과한 값으로 `revision 1`을 자동 확정합니다. 색인·분석은 E4 후속 작업입니다 |
 | 승계 | 새 초안(`revision 2` 이상)을 확정(`confirm`)할 때 서버가 그 내용에서 화자 목록을 다시 판정합니다. 서버가 판정한 화자 집합이 확인 당시와 같고(각 이름의 앞뒤 공백을 제거한 문자열이 정확히 같은 집합이며 순서와 메시지 수는 무관), 확인한 `target_speaker`(2명 이상이면 `provider_speaker`도)가 그 집합에 있으면 기존 확인을 **승계**하며 앱의 추가 확인은 필요 없습니다. 내용만 다듬는 수정은 이 경우입니다 |
-| 무효화·재확인 | 화자 이름을 바꾸거나 화자가 늘거나 줄어 승계 조건이 깨지면 확인이 무효이므로 `confirm`이 422(`SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`)이고 응답에 서버가 본 `speakers`가 들어 있습니다. 새 초안은 `draft`로 남아 확정되지 않으며 이전 확정본이 계속 현재 버전입니다. 앱은 `confirm` 본문에 화자 값을 담아 다시 호출하거나, 초안을 `PATCH`로 고친 뒤 다시 `confirm`합니다(아래 '전사문 확정') |
+| 무효화·재확인 | 화자 집합이 바뀌면 `confirm`은 422 `SPEAKER_*`와 초안의 `speakers`를 반환합니다. 초안과 이전 확정본은 그대로 둡니다. E3에서는 `PATCH`로 초안의 화자 표기를 복구한 뒤 다시 확정할 수 있습니다. 화자 재선택 본문과 화면은 후속 범위입니다 |
 | 카카오톡 형식이 사라진 초안 | 최초 업로드가 카카오톡으로 판정된 기록의 새 초안이 카카오톡 형식이 아니게 되면 승계할 수 없고 `confirm`은 422 `SPEAKER_NOT_FOUND`(`speakers`는 빈 배열)입니다. 화자 값을 지워도 통과하지 않으며, 앱은 초안을 카카오톡 형식으로 되돌려야 합니다. 화자 표시를 지워 전체를 `persona`로 만드는 우회를 막기 위한 규칙입니다 |
 | 화자가 3명 이상 | 대화 상대(`target_speaker`)와 제공자(`provider_speaker`) 두 사람만 고르고, 나머지 화자는 `other`(문맥 전용)로 봅니다(`contracts/backend-ai/api-spec.md`의 화자 역할). 승계의 화자 집합에는 모든 화자가 포함됩니다. 서버가 인정하는 화자 이름은 앞뒤 공백 제거 후 100자 이하이며(선택 가능한 이름의 한도와 같음), 서로 다른 화자는 2000명까지입니다. 이를 넘는 파일은 '업로드 뒤 검증'의 '내용 형식'대로 422(`INVALID_INPUT`)로 거절하며 일반 텍스트로 재분류하지 않습니다(제안). 화자 이름에는 `]`가 들어갈 수 있으며, 서버는 뒤따르는 `] [오전\|오후 시:분] ` 경계가 처음 나오는 곳까지를 이름으로 봅니다. 앱은 화자가 매우 많은 파일의 선택 화면을 목록으로 처리해야 합니다 |
 | 유효한 연결이 없을 때 | 확인이 승계되지 않은 텍스트 버전은 확정되지 않으므로 색인·말투 프로필 분석을 시작하지 않고 `reflected`로 표시되지 않습니다 |
@@ -816,13 +818,13 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-textver-list"></a>
 
-#### `GET /records/{record_id}/text-versions` (제안) — 전사문 초안·확정본 조회
+#### `GET /records/{record_id}/text-versions` (로컬 구현) — 전사문 초안·확정본 조회
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #10 |
-| 내부 호출 | DB `list_text_versions(record_id)` (revision 오름차순) · `get_text_version(text_version_id)` |
+| 내부 호출 | DB `list_text_versions(record_id)` (`revision` 오름차순). 없는 기록·다른 사용자 기록·삭제 중 기록은 404 `NOT_FOUND` |
 
 ##### 요청
 
@@ -836,6 +838,8 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 필드 | 형식 | 설명 |
 |---|---|---|
 | items | array | 텍스트 버전 목록. `revision` 오름차순 |
+
+업로드 한도(25 MiB) 안에서 처리·확정된 TXT는 `content` 전체를 반환합니다. 백엔드는 DB에서 한 개정씩 읽어 목록을 조립하며, 앱은 기존과 같이 한 번만 요청합니다.
 
 ##### `items` 항목
 
@@ -873,7 +877,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-textver-edit"></a>
 
-#### `PATCH /text-versions/{text_version_id}` (제안) — 전사문 수정
+#### `PATCH /text-versions/{text_version_id}` (로컬 구현) — 전사문 수정
 
 | 항목 | 내용 |
 |---|---|
@@ -888,7 +892,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | text_version_id | path | uuid | 필수 | 수정할 텍스트 버전. `draft` 상태만 가능 |
 | content | body | string | 필수 | 수정한 텍스트. 비어 있지 않음 |
-| expected_updated_at | body | datetime | 필수 | 조회했을 때 받은 `updated_at`. 서버의 값과 다르면 충돌(409) |
+| expected_updated_at | body | datetime | 필수 | 조회한 `updated_at`을 시간대가 있는 ISO 8601로 전송. 비초안·구버전·시각 불일치는 409 `EDIT_CONFLICT`, 다른 사용자의 버전이나 삭제 중 기록은 404 `NOT_FOUND` |
 
 ##### 응답 (200) · 텍스트 버전
 
@@ -898,17 +902,17 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 <a id="a-textver-confirm"></a>
 
-#### `POST /text-versions/{text_version_id}/confirm` (제안) — 전사문 확정
+#### `POST /text-versions/{text_version_id}/confirm` (로컬 구현) — 전사문 확정
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1·2 · #10 |
-| 내부 호출 | DB `confirm_record_text(text_version_id)` → (서버 후속) `save_record_chunks`, `publish_style_profile` |
+| 내부 호출 | DB `confirm_current_record_text`가 최신 초안과 수정 시각을 잠금 아래 확인한 뒤 `confirm_record_text_v2` 실행 |
 
 확정되면 이전 확정본은 `superseded`가 되고, 확정된 텍스트만 개인화에 사용됩니다. 프로필 생성 진행 상태는 말투 프로필 조회로 확인합니다.
 
-이 API는 사용자가 전사문 초안을 확정할 때 앱이 호출합니다. 대상은 **모든 음성 기록의 초안**(`revision 1` 이상)과 **텍스트 기록의 초안 중 `revision 2` 이상**입니다. 텍스트 기록의 최초 `revision 1`은 서버가 자동으로 확정하므로 앱이 호출하지 않습니다. 이미 확정된 버전에 다시 호출하면 409 `CONFLICT`입니다. 카카오톡 기록의 초안은 확정할 때 서버가 내용에서 화자를 다시 판정해 기존 화자 확인이 승계되는지 검사하며, 승계되지 않으면 422 `SPEAKER_*`와 서버가 본 `speakers`를 돌려주고 초안을 확정하지 않습니다. 확정 뒤 색인과 프로필 분석은 서버가 이어서 수행하고, 진행은 기록의 `reflection_status`와 말투 프로필 조회의 분석 상태로 확인합니다.
+요청 본문은 없습니다. 텍스트 기록의 최초 버전은 자동 확정되므로 앱은 주로 음성 초안에 이 API를 호출합니다. 직접 중복 요청은 409 `CONFLICT`이며 응답이 유실되면 GET 목록에서 확정본을 복구합니다. 카카오톡 초안의 화자 확인이 승계되지 않으면 422 `SPEAKER_*`와 `speakers`를 반환합니다. 이번 구현은 색인·분석을 시작하지 않습니다.
 
 ##### 요청
 
@@ -916,8 +920,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 |---|---|---|---|---|
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | text_version_id | path | uuid | 필수 | 확정할 초안 |
-| target_speaker | body | string \| null | 선택 | (제안) 카카오톡 기록에서 화자 확인이 승계되지 않아 다시 선택할 때만 보냄. 생략은 기존 확인 유지, 값은 교체, `null`은 해제(`/uploaded`와 같은 규칙). 검증은 이렇게 합친 최종 값에 '최종 선택값'과 같이 적용하되 서버 목록은 이 초안의 내용에서 판정함 |
-| provider_speaker | body | string \| null | 선택 | (제안) 위와 같음. 화자가 2명 이상일 때만 값을 보냄 |
+| X-Expected-Updated-At | header | datetime | 필수 | 앱이 검토한 `updated_at`을 시간대와 마이크로초까지 보존한 ISO 8601 값으로 전송. 누락 또는 불일치하면 `409 CONFLICT`이고 확정되지 않음 |
 
 ##### 응답 (200) · 텍스트 버전
 
@@ -930,22 +933,26 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 상태 | `code` | 상황 | 복구 |
 |---|---|---|---|
 | 401 | `UNAUTHENTICATED` | 로그인하지 않음·토큰 만료 | 다시 로그인 |
-| 404 | `NOT_FOUND` | 없거나 남의 텍스트 버전 | 기록을 새로고침 |
-| 409 | `CONFLICT` | 이미 확정된 버전이거나 `draft`가 아님 | 최신 버전을 조회 |
-| 422 | `SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`(`retryable: true`) | 카카오톡 기록의 화자 확인이 승계되지 않음. 응답에 `speakers` | 초안은 `draft`로 남음. 화자 값을 담아 다시 `confirm`하거나 `PATCH`로 고친 뒤 다시 `confirm` |
-| 422 | `INVALID_INPUT` | 최종 선택값의 형식 오류(길이·쌍·동일인) | 값을 고쳐 다시 `confirm` |
+| 404 | `NOT_FOUND` | 없거나 남의 버전, 또는 삭제 중인 기록 | 기록을 새로고침 |
+| 409 | `CONFLICT` | 이미 확정됨, 비초안, 구버전 또는 수정 시각 불일치 | 최신 버전을 조회 |
+| 422 | `SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`(`retryable: true`) | 카카오톡 화자 확인이 승계되지 않음. `speakers` 포함 | 초안의 화자 표기를 복구한 뒤 다시 확정 |
+| 422 | `INVALID_INPUT` | UUID, 시각 또는 초안 형식 오류 | 요청이나 초안 수정 |
+
+### 기록 응답의 반영 상태 (#137)
+
+기록 응답의 `reflection_status`는 `none`, `pending`, `reflected`, `failed` 중 하나입니다. 준비 전 기록은 `none`입니다. 준비된 기록은 현재 자료의 색인과 프로필 반영 여부를 조회합니다. 해당 자료에 대해 새 분석이 대기 중이면 스냅샷을 잡기 전에도 `pending`이며, 작업이 만료되거나 결과를 확정할 수 없으면 `failed`입니다. 부분 게시에서 해당 기록의 발화가 모두 생략된 경우에도 기존 종료 상태 `failed`를 사용합니다. 적어도 한 발화가 포함되면 `reflected`입니다. 현재 앱은 이 필드를 표시하지 않습니다. 반영 상태 조회는 분석을 자동 등록하지 않습니다.
 
 <a id="a-profile"></a>
 
-#### `GET /personas/{persona_id}/style-profile` (제안) — 현재 말투 프로필·분석 상태 조회
+#### `GET /personas/{persona_id}/style-profile` — 현재 말투 프로필·분석 상태 조회
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #10, #113 |
-| 내부 호출 | DB `get_current_style_profile(persona_id)` (`ready` 프로필만) + 분석 작업 상태(DB 담당과 확정) |
+| 내부 호출 | DB `get_personalization_status` (최신 스탬프의 프로필과 큐 상태를 함께 조회) |
 
-기록을 확정하면 서버가 색인과 프로필 분석을 자동으로 이어서 수행합니다. 앱은 이 API로 결과와 진행 상태를 확인합니다.
+기록 확정 뒤 분석은 별도 요청으로 접수합니다. 앱은 이 API로 결과와 진행 상태를 확인합니다.
 
 ##### 요청
 
@@ -967,24 +974,25 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 필드 | 형식 | 설명 |
 |---|---|---|
 | operation_id | uuid | 분석 작업 id |
-| attempt | integer | (제안) 같은 자료에 대한 시도 번호(1부터). 서버가 올리며 앱은 보내지 않음 |
+| attempt | integer \| null | DB가 페르소나별로 올리는 시도 번호(1부터). 스냅샷을 잡기 전에는 `null`이며 앱은 보내지 않음 |
 | status | string | `running` · `succeeded` · `failed` · `unknown` (게시 결과를 알 수 없음) |
 | error_code | string \| null | 실패 시 안전한 코드(예: `insufficient_input`, `source_changed`, `ai_failed`). 질문·기록·예외 원문은 넣지 않음 |
 | started_at, updated_at | datetime | 시작·갱신 시각 |
+| skips | array | 비어 있으면 생략 없음. 각 항목은 `stage`, `node_id`, `request_id`, `label`, `http_status`, `utterances`(`utterance_id`, `record_id`)를 담음 |
 
 실패나 `unknown` 뒤에 서버가 분석을 자동으로 다시 시작하지 않습니다. 사용자가 다시 요청할 때만 아래 API로 시작합니다.
 
 <a id="a-analysis"></a>
 
-#### `POST /personas/{persona_id}/style-profile/analysis` (제안) — 말투 프로필 분석 시작·재요청
+#### `POST /personas/{persona_id}/style-profile/analysis` — 말투 프로필 분석 접수·재요청
 
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
 | 단계·이슈 | 고도화 1 · #113 |
-| 내부 호출 | 분석 작업 생성(DB 담당과 확정) → AI 분석·통합 호출 → `publish_style_profile` |
+| 내부 호출 | 인증된 소유자로 `enqueue_personalization_job` 호출. HTTP 요청은 AI를 호출하지 않음. 서버에 `PROFILE_JOB_TIMEOUT_SECONDS`가 없으면 503 `ANALYSIS_UNAVAILABLE` |
 
-기록을 확정하면 서버가 분석을 자동으로 시작하므로 앱이 처음에 호출할 필요는 없습니다. 이 API는 실패·`unknown`·자료 개정 충돌 뒤에 사용자가 다시 요청할 때 씁니다. 색인이 실패한 기록(`reflection_status=failed`)도 이 API로 다시 요청하면 서버가 색인부터 다시 시작합니다. 색인·프로필의 세부 하위 상태는 #112에서 정합니다.
+기록을 확정한 뒤 이 API로 분석을 접수합니다. 실패하거나 자료가 바뀌면 이 API에서 다시 요청할 수 있습니다. 색인이 실패한 기록(`reflection_status=failed`)도 이 API로 다시 요청하면 서버가 색인부터 다시 시작합니다. 색인·프로필의 세부 하위 상태는 #112에서 정합니다.
 
 ##### 요청 (JSON)
 
@@ -992,7 +1000,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 |---|---|---|---|---|
 | Authorization | header | string | 필수 | `Bearer <Supabase JWT>`. 사용자 id는 서버가 토큰에서만 얻으며 앱이 보낸 `user_id`는 받지 않음 |
 | persona_id | path | uuid | 필수 | 대화 상대 id |
-| operation_id | body | uuid | 선택 | 앱이 미리 만든 작업 id. 같은 id로 다시 보내면(응답 유실 등) 새 시도 없이 그 작업의 현재 상태를 돌려줌. 실패한 작업을 사용자가 다시 요청하는 수동 재시도에서는 이 값을 비우거나 새 값으로 보냄 |
+| operation_id | body | uuid | 선택 | 같은 id는 기존 작업 조회다. 생략하면 현재 자료에 작업이 없을 때만 최초 접수하고, 있으면 실패·결과 불명을 포함해 기존 작업을 반환한다. 비용이 다시 드는 수동 재시도에는 앱에서 만든 새 id가 필요하다. |
 
 ##### 응답
 
@@ -1009,15 +1017,17 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 |---|---|
 | 같은 `operation_id`로 다시 요청(응답 유실 등) | 새 작업·시도 없이 그 작업의 현재 분석 상태를 200으로 돌려줌. 이미 `succeeded`여도 같음 |
 | 다른 요청인데 `running` 작업이 있음 | 새로 만들지 않고 그 작업의 상태를 200으로 돌려줌 |
-| 마지막 작업이 `failed`이고 자료(`data_revision`)가 같음 | 사용자 수동 재시도. 서버가 같은 작업의 `attempt`를 1 올려 새 시도를 시작하고 202 |
+| 마지막 작업이 `failed`이고 자료(`source_stamp`)가 같음 | 새 `operation_id`로 수동 요청하면 새 작업을 접수하고 202. 스냅샷을 잡으면 페르소나의 다음 `attempt`를 부여 |
 | 마지막 작업이 `unknown` | 서버가 먼저 저장된 게시 결과를 확인. 게시됐으면 `succeeded`로 200, 새 시도 없음. 확인되지 않으면 새 시도를 만들지 않고 `unknown` 그대로 200(확인 대기). 이전 시도의 미게시·실패가 확인된 뒤에만 새 `attempt`를 시작 |
-| 마지막 작업이 `succeeded`이거나 자료 `data_revision`이 바뀜 | 새 작업(`attempt` 1)을 시작하고 202. 이전 작업의 게시 권한은 폐기 |
+| 같은 스탬프에서 이미 성공 / 자료 스탬프 변경 | 같은 스탬프면 기존 성공을 200으로 반환. 새 스탬프는 새 작업을 접수하고 이전 스탬프의 게시를 거절 |
 
 `attempt`는 백엔드가 올리고 앱은 보내지 않습니다. 서버가 분석을 자동으로 다시 시작하지 않습니다. 백엔드 내부 규칙은 `contracts/backend-ai/api-spec.md`의 분석 작업·시도 설명을 따릅니다.
 
 <a id="a-record-del"></a>
 
 #### `DELETE /records/{record_id}` (구현) — 기록 삭제 요청
+
+개인화 분석에서 삭제·동의 철회와 각 발송 시작은 같은 페르소나에서 순서가 정해진다. 삭제·철회가 먼저 커밋되면 준비 승인만 받은 요청이나 `429` 뒤 재시도는 보내지 않는다. 그 전에 DB에서 이미 `in_flight`로 전환된 한 요청은 삭제 요청 뒤에도 AI에 도착하거나 완료될 수 있다. 삭제 응답은 외부 요청의 취소를 보장하지 않는다. 바뀐 자료로 이전 결과를 게시할 수 없다. 파생 사본의 물리적 정리는 #123의 별도 완료 조건이다.
 
 | 항목 | 내용 |
 |---|---|
@@ -1062,6 +1072,8 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 <a id="a-persona-del"></a>
 
 #### `DELETE /personas/{persona_id}` (구현) — 대화 상대 삭제 요청
+
+분석 요청의 경계는 `DELETE /records/{record_id}`와 같다. 삭제가 먼저 커밋되면 새 발송과 재시도를 막는다. 이미 `in_flight`인 한 요청은 도착할 수 있지만 그 결과는 게시하지 않는다.
 
 | 항목 | 내용 |
 |---|---|
@@ -1184,6 +1196,8 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 
 #### `DELETE /account` (구현) — 계정 전체 삭제 요청
 
+계정에 속한 페르소나에도 `DELETE /records/{record_id}`의 `in_flight` 규칙을 적용한다. 삭제보다 먼저 발송을 시작한 한 요청의 취소를 보장하지 않으며, 이후 새 발송·재시도·게시는 허용하지 않는다.
+
 | 항목 | 내용 |
 |---|---|
 | 인증 | 필수 |
@@ -1195,7 +1209,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 항목 | 내용 |
 |---|---|
 | 지워지는 것 | 모든 대화 상대와 그 기록(원본·전사문·조각·프로필), 대화방·턴(대화 이력), 이 계정의 앱 데이터 전부, Supabase 로그인 계정(`auth`) |
-| 요청 직후 | 모든 대화 상대와 기록이 `deleting`이 되어 조회에서 숨겨집니다. 새 대화 상대·기록·대화 생성과 수정은 409 `ACCOUNT_DELETING`으로 거절하고, 삭제 작업 조회·다시 시작·같은 `DELETE /account`만 계속 쓸 수 있습니다. 작업이 `completed`가 되기 전에는 `failed`여도 같습니다 |
+| 요청 직후 | 모든 대화 상대와 기록이 `deleting`이 되어 조회에서 숨겨집니다. 새 대화 상대·기록·대화 생성과 수정(전사문 수정·확정, 말투 분석 접수 포함)은 409 `ACCOUNT_DELETING`으로 거절하고, 삭제 작업 조회·다시 시작·같은 `DELETE /account`만 계속 쓸 수 있습니다. 작업이 `completed`가 되기 전에는 `failed`여도 같습니다 |
 | 같은 계정에 다시 요청 | 진행 중이거나 실패한 같은 작업을 돌려줍니다(202) |
 | 처리 | `storage` → `external_index` → `adapter` → `database` → `auth`. `storage` 단계는 기록의 원본 경로와 흡수한 하위 작업이 남긴 경로를 합친 `manifest`에 경로가 하나라도 있을 때 둡니다. 기록 행이 없어도 흡수한 경로가 남아 있으면 `storage`가 먼저 처리하고, 경로가 하나도 없을 때만 `database`부터 진행합니다. `auth`(Supabase Auth 사용자 삭제)는 다른 단계가 모두 끝난 뒤 마지막에만 실행합니다. `storage`는 'Storage 완료 확정' 규칙으로 닫으므로 최근에 올린 기록이 있으면 최대 약 2시간 기다릴 수 있습니다 |
 | 앞 단계가 실패하면 | 로그인 계정이 남아 있는 동안에는 자동 재시도 대기(`pending`) 또는 `failed`로 조회되고(로그인 계정이 이미 사라진 작업은 아래 '앞 단계에서 로그인 계정이 먼저 사라진 경우'), `failed`는 `POST /deletion-jobs/{job_id}/retry`로 이어서 처리합니다. 부분 실패를 완료로 표시하지 않습니다 |
@@ -1425,3 +1439,7 @@ AI 서버의 요청·응답·오류 규격 원본은 `contracts/baseline`(PR #29
 | `finish_reason: length` (답변이 길이 한도로 잘림) | **오류가 아님.** 200으로 처리하고 그대로 보존 | 200 | - | 앱에 `finish_reason: "length"` 전달 (잘림 표시 여부는 앱 담당과 결정) | - | - |
 
 모든 AI 오류는 해당 턴의 LLM 단계 실패로 DB에 기록을 시도합니다(`finish_chat_stage(ok=false, error_code=…)`). 기록은 최선 노력입니다. 백엔드는 실패 쓰기를 먼저 기다리지만 `DatabaseError`로 저장에 실패하거나 다른 시도가 이미 이어받았으면 경고만 남기고 원래 앱 오류를 그대로 돌려주므로, 앱 오류 응답이 저장 성공의 증거는 아닙니다(위 두 표의 DB 코드 열은 저장에 성공한 경우에 남는 진단 코드입니다). 오류 메시지에는 AI 내부 정보, 질문, 이력, 답변을 담지 않습니다.
+
+### 개인화 대화 응답의 인용 근거 (#137)
+
+개인화 텍스트·음성 응답과 턴 이력의 `evidence`에는 모델이 실제로 인용한 근거만 담는다. 각 항목은 `file_name`, `date`, `excerpt`를 포함하며 `excerpt`는 AI에 전달한 마스킹된 인용문이다. 인용이 없으면 `{"status":"none","items":[]}`, 기존 턴과 비개인화 턴은 `null`을 반환한다. 근거는 답변과 함께 저장하므로 같은 턴을 재조회해도 그대로 남는다.

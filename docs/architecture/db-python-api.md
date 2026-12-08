@@ -50,7 +50,7 @@ user_db = await db.for_user(access_token)
 | create_persona | name: str, *, persona_id: UUID 또는 None=None | Row, 대상 생성 |
 | get_persona | persona_id: UUID | Row, active 대상만 조회 |
 | list_personas | *, limit: int=50, offset: int=0 | list[Row] |
-| update_persona_addresses | persona_id: UUID 또는 str, fields: PersonaPatch 또는 호칭 매핑 | Row, 본인 소유의 active 대상 호칭만 수정 |
+| update_persona_addresses | persona_id: UUID 또는 str, *, fields: PersonaPatch 또는 호칭 매핑 | Row, 본인 소유의 active 대상 호칭만 수정 |
 | create_session | persona_id: UUID, *, ai_notice_ack_at: datetime, title: str 또는 None=None, session_id: UUID 또는 None=None | Row, 같은 사용자 active 대상의 대화방 생성 |
 | get_session | session_id: UUID | Row |
 | list_sessions | *, persona_id: UUID 또는 None=None, limit: int=50, offset: int=0 | list[Row] |
@@ -65,9 +65,11 @@ user_db = await db.for_user(access_token)
 | update_record_status | record_id: UUID, *, expected_status: str, status: str, error_code: str 또는 None=None | Row, 예상 상태와 일치할 때만 변경. deleting은 삭제 요청 함수만 사용 |
 | update_record_upload | record_id: UUID, *, expected_updated_at: datetime, status: uploading/uploaded, speakers: Mapping[str, str 또는 None], error_code: str 또는 None=None | Row, 업로드 확인 단계의 화자·상태·오류를 SQL RPC로 한 번에 저장. 기록이 uploading이고 수정 시각이 expected_updated_at과 같을 때만 저장하며 아니면 ConflictError. speakers는 target_speaker·provider_speaker의 부분 매핑(생략은 유지, None은 지움). error_code는 None 또는 speaker_required/speaker_not_found/speaker_not_allowed이며 uploaded로 바꿀 때는 None이어야 함 |
 | create_text_draft | record_id: UUID, *, revision: int, content: str, text_version_id: UUID 또는 None=None | Row, 양의 revision 초안 생성. 충돌 시 ConflictError |
-| get_text_version | text_version_id: UUID | Row |
+| get_text_version | text_version_id: UUID, *, include_content: bool = True | Row (본문이 필요 없는 상태 확인에는 `include_content=False`) |
 | list_text_versions | record_id: UUID | list[Row], revision 오름차순 |
-| edit_text_draft | text_version_id: UUID, *, content: str, expected_updated_at: datetime | Row, draft 및 예상 수정시각과 일치할 때만 편집 |
+| edit_text_draft | text_version_id: UUID, *, content: str, expected_updated_at: datetime | Row, 최신 draft 및 예상 수정시각과 일치할 때만 편집 |
+| confirm_current_record_text | text_version_id: Identifier, *, expected_updated_at: datetime, source: ProcessedText | Row, 최신 draft와 수정 시각을 잠금 아래 확인한 후 v2 확정 |
+| finish_record_processing | record_id: Identifier, *, expected_updated_at: datetime, result: ProcessedText \| FailedProcessing | Row, 최초 초안과 최종 기록 상태를 원자적으로 저장 |
 | get_personalization_input | persona_id: UUID | dict의 source_revision: int, sources: list[Row]. 현재 확정·ready 자료만 포함 |
 | get_current_style_profile | persona_id: UUID | Row 또는 None, ready 프로필만 |
 | save_record_chunks | text_version_id: UUID, *, embedding_model: str, chunks: Sequence[ChunkInput] | list[Row], 확정 자료의 chunk 일괄 INSERT. 1회 요청으로 원자적 저장 |
@@ -234,3 +236,30 @@ await DeletionWorker(database).run_once()
 - 원격 추가 이력: `20261028053701 weekend_db_integration`. 기존 함수 서명은 유지한다. 실제 앱/HTTP/AI·음성 바이트·파일 삭제·계정 삭제 기능 검증은 아니다.
 - 시험 계정 0명, 시험 후 public 애플리케이션 9개 테이블 모두 0건, Storage 객체 0건, 기존 Auth 사용자 2명 유지 확인. 실제 키는 출력하거나 커밋하지 않았다.
 - 호출 예시·오류 변환·응답 투영과 남은 파트 경계는 [주말 통합 인계](db-weekend-integration.md)를 참고한다. PR #45의 상태나 다른 담당자의 승인을 자동 변경하지 않는다.
+
+
+### 개인화 수명주기 함수 (#121)
+
+검증된 사용자 객체의 아래 비동기 메서드로 호출한다. UUID는 UUID 객체 또는 문자열이다. JSON 배열·객체는 복사하고 비유한 숫자는 거부한다. SQL은 현재 시도·입력 범위·동의·삭제 상태를 원자적으로 검사한다.
+
+| 함수 | 인자 | 반환 |
+|---|---|---|
+| confirm_record_text_v2 | text_version_id: Identifier, *, source_format: str, units: Sequence[Mapping[str, Any]], speakers: Mapping[str, str \| None] | Row |
+| capture_personalization_snapshot | persona_id: Identifier, *, snapshot_id: Identifier, masking_policy_version: str | Row |
+| advance_personalization_source | persona_id: Identifier, *, expected_stamp: Identifier | str |
+| start_profile_analysis | snapshot_id: Identifier, *, operation_id: Identifier, deadline: datetime, runtime: Mapping[str, Any] | Row |
+| start_profile_analysis_node | operation_id: Identifier, *, attempt: int, node_id: Identifier, request_id: Identifier, kind: str, ranges: Sequence[Mapping[str, Any]], children: Sequence[Identifier] | Row |
+| finish_profile_analysis_node | operation_id: Identifier, *, attempt: int, node_id: Identifier, request_id: Identifier, runtime: Mapping[str, Any], status: str, content: Mapping[str, Any] \| None = None, model_name: str \| None = None, error_code: str \| None = None | Row |
+| publish_analysis_profile | operation_id: Identifier, *, attempt: int, root_node_id: Identifier | Row |
+| get_profile_analysis_result | operation_id: Identifier, *, attempt: int | Row |
+| start_record_index_build | snapshot_id: Identifier, *, build_id: Identifier, embedding_model: str, embedding_revision: str, dimensions: int | Row |
+| append_record_index_chunks | build_id: Identifier, *, chunks: Sequence[Mapping[str, Any]] | int |
+| activate_record_index_build | build_id: Identifier | Row |
+| fail_record_index_build | build_id: Identifier | Row |
+| read_persona_context | persona_id: Identifier, *, embedding_model: str, embedding_revision: str, query_embedding: Sequence[float], limit: int = 10, min_similarity: float = 0.5 | Row |
+| get_record_reflection | record_id: Identifier | str |
+| bind_persona_chat_turn | turn_id: Identifier, *, request_id: Identifier, snapshot_id: Identifier, build_id: Identifier, profile_id: Identifier | Row |
+| check_persona_chat_turn | turn_id: Identifier, *, request_id: Identifier, attempt: int | bool |
+| finish_persona_chat_turn | turn_id: Identifier, *, request_id: Identifier, attempt: int, ok: bool, text: str \| None = None, elapsed_ms: int \| None = None, error_code: str \| None = None, total_ms: int \| None = None, finish_reason: str \| None = None | Row |
+
+호출 순서·범위 형식·오류와 배포는 [개인화 DB 수명주기 명세](../../contracts/backend-db/personalization-lifecycle.md)를 따른다. P1201·P1202·P1203은 ValidationError이며 code를 보존한다.

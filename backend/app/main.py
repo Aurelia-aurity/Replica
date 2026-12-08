@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.body_limit import BodyLimitMiddleware
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
-from app.routers import chat, deletion, health, personas, records, sessions, speech
+from app.routers import chat, deletion, health, personas, records, sessions, speech, text_versions
 
 settings = get_settings()
 
@@ -16,6 +16,9 @@ logging.basicConfig(
     level=settings.log_level,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+# HTTP 라이브러리의 상세 로그에는 응답 사유 문구나 헤더가 포함될 수 있다.
+for logger_name in ("httpx", "httpcore"):
+    logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -60,6 +63,7 @@ app.include_router(health.router)
 app.include_router(personas.router)
 app.include_router(sessions.router)
 app.include_router(records.router)
+app.include_router(text_versions.router)
 app.include_router(deletion.router)
 app.include_router(chat.router)
 app.include_router(speech.router)

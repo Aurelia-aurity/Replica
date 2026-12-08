@@ -21,10 +21,11 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.transport.calls.clear()
 
     async def test_latest_history_queries_descending_and_returns_complete_pairs_ascending(self):
+        complete = {"user_id": U1, "session_id": S, "question_status": "done", "answer_status": "done"}
         self.transport.responses[("GET", "/rest/v1/chat_turns")] = [
             Response(200, [{"id": T, "user_id": U1, "session_id": S, "turn_no": 9}]),
-            Response(200, [{"user_id": U1, "question": "new", "answer": "new answer"},
-                           {"user_id": U1, "question": "old", "answer": "old answer"}])]
+            Response(200, [{**complete, "turn_no": 8, "question": "new", "answer": "new answer"},
+                           {**complete, "turn_no": 3, "question": "old", "answer": "old answer"}])]
         history = await self.user.get_recent_history(S, limit=2, before_turn_id=T)
         self.assertEqual(history, [{"user": "old", "assistant": "old answer"},
                                    {"user": "new", "assistant": "new answer"}])
@@ -154,7 +155,7 @@ class EnvFileTests(unittest.TestCase):
                   if not name.startswith("_")}
         seen = set()
         for line in doc.splitlines():
-            match = re.match(r"^\| `([a-z][a-z_]*)` \|", line)
+            match = re.match(r"^\| `([a-z][a-z0-9_]*)` \|", line)
             # Split escaped union-type pipes correctly; do not filter by return
             # type, which previously omitted get_recent_history's list[dict].
             cells = re.split(r"(?<!\\)\|", line)

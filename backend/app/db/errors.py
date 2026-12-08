@@ -32,3 +32,10 @@ class PermissionDeniedError(DatabaseError):
 
 class DatabaseUnavailableError(DatabaseError):
     message = "Database service is temporarily unavailable."
+
+
+class EmptyWriteResult(DatabaseError):
+    """A successful write response omitted its required result row."""
+
+    def __init__(self) -> None:
+        super().__init__(code="invalid_response", outcome_unknown=True)

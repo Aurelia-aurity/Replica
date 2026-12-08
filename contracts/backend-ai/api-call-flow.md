@@ -28,18 +28,20 @@
 
 예제의 전체 원문은 한 text_version_id의 네 발화다. 첫 잎은 0·1번 발화 전체, 두 번째 잎은 2·3번 발화 전체를 담당한다. 같은 text_version_id가 여러 잎에 나타나도 발화 범위가 겹치지 않으면 정상이다. 각 analyze 요청 내부에서 같은 text_version_id를 중복 항목으로 보내지는 않는다. 전체 범위 검사는 examples/10-snapshot-manifest.json과 같이 백엔드가 관리하며 이 파일은 GPU 요청이 아니다.
 
-GPU에는 매 호출의 request_id와 논리 노드 node_id를 따로 보낸다. merge.inputs에는 앞선 응답에서 검증한 node_id와 profile_content를 그대로 넣는다. 예제 JSON을 임의로 바꿔 실제 응답 대신 사용해서는 안 된다. GPU는 DB를 조회하지 않으며 snapshot_id만으로 숨은 기록을 읽지 않는다.
+GPU에는 매 호출의 request_id와 논리 노드 node_id를 따로 보낸다.
+
+E4는 승인된 로컬 색인을 준비한 뒤 대상 발화별 분석과 이진 병합을 직렬 실행한다. 전체 발화와 병합 프로필 배열을 마스킹하고, `v2` 프롬프트로 입력을 예산 계산한 뒤 32B에서 실행한다. `429`만 같은 노드로 한 차례 재시도한다. 상관 요청 ID로 확인한 `500 INFERENCE_FAILED`만 분석·병합 각각에서 최대 20%까지 제외한다. 다른 HTTP 오류 또는 연결 단절로는 작업을 계속하지 않는다. merge.inputs에는 앞선 응답에서 검증한 node_id와 profile_content를 그대로 넣는다. 예제 JSON을 임의로 바꿔 실제 응답 대신 사용해서는 안 된다. GPU는 DB를 조회하지 않으며 snapshot_id만으로 숨은 기록을 읽지 않는다.
 
 명세 저장에는 DB가 발급한 프로필 id·version을 사용한다. 이후 대화 예제의 프로필 ID는 합성 값이며 저장 성공을 뜻하지 않는다. 기존 publish_style_profile에는 작업/시도·전체 범위 원자적 검증을 위한 보완이 필요하다. 이 조건이 준비되기 전에는 안전한 갱신 구현 완료로 처리하지 않는다.
 
-명세 생성과 별도로 AI 모듈이 전체 확정 자료의 임베딩·색인을 준비한다. ‘반영됨’ 상태가 프로필과 검색 색인을 모두 의미하면 양쪽 준비가 확인되어야 한다. 작업 도중 기록이 바뀌면 현재 작업은 발행할 수 없고 사용자 재요청으로 새 스냅샷을 만든다.
+명세 생성과 별도로 백엔드는 동일한 CPU 인코더로 문서와 검색 질의를 임베딩한다. 로컬 모델의 승인 목록과 해시가 맞아야 사용하며, 문서 경로 `encode_records`는 청크와 벡터를 반환한다. 색인 작업 연결은 E4 범위다. ‘반영됨’에는 같은 스냅샷의 프로필과 검색 색인이 모두 필요하다. 작업 도중 기록이 바뀌면 현재 작업은 게시할 수 없으며 새 스냅샷을 만들어야 한다.
 
 ## 사용자 대화
 
 ```text
 앱 → 백엔드: 질문과 대화 세션
   → 백엔드: 사용자·페르소나·세션 권한 확인, 최근 완결 대화 조회
-  → AI 모듈: 현재 유효 명세 조회, 질문 임베딩, 허용 기록 검색
+  → 백엔드: 현재 유효 명세 조회, 로컬 CPU로 질문 임베딩, 허용 기록 검색
   → 백엔드: 저장된 사용자 편집 호칭을 persona에 구성, 근거를 화자별로 분할하고 speaker_role 지정
   → GPU: POST /v1/persona/generate
   → 백엔드: request_id·적용 프로필·사용 근거와 현재 자료 유효성 확인
@@ -50,6 +52,8 @@ GPU에는 매 호출의 request_id와 논리 노드 node_id를 따로 보낸다.
 - 개인화 대화: examples/03-persona-request.json → examples/03-persona-response.json
 - 근거 없는 개인 사실 질문: examples/04-no-evidence-request.json → examples/04-no-evidence-response.json. 추측하지 않는 정상 답변이다.
 - baseline: examples/01-baseline-request.json → examples/01-baseline-response.json. 명세·근거를 보내지 않는다.
+
+임베딩을 위해 질문을 외부로 보내지 않는다. `read_persona_context`에는 모델 ID·리비전과 벡터만 전달하고, 인코더를 사용할 수 없거나 색인과 맞지 않으면 개인화 오류로 종료한다. 앱·생성 AI 요청과 응답의 JSON 형식은 그대로다.
 
 개인화 요청의 persona에는 display_name과 provider_address(미설정 시 null)를 넣는다. provider_address는 style_profile.content.speech_style.address_terms의 자동 추출 후보를 사용자가 확인·수정한 값이다. evidence는 저장·임베딩 전에 백엔드가 민감정보를 마스킹한 내용이며, 각 항목의 speaker_role은 persona·provider·other 중 하나다. AI는 persona 역할만 본인의 발화·사실 출처로 쓰고 provider·other 발화를 페르소나에게 귀속하지 않으며 마스킹 플레이스홀더를 유지한다. 세부 규칙과 미정인 history 마스킹 정책은 통합 명세를 따른다.
 

@@ -21,16 +21,26 @@ def digest(path):
 
 
 def main():
-    manifest = json.loads((ROOT / "run-inputs/manifest.json").read_text())
-    for name, expected in manifest["files"].items():
-        if digest(ROOT / name) != expected:
-            raise ValueError("input_hash_mismatch")
-    with tarfile.open(ROOT / "run-inputs/source-2af5b97a.tar") as archive:
-        for member in archive.getmembers():
-            if member.isfile():
-                archived = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
-                if digest(ROOT / member.name) != archived:
-                    raise ValueError("source_archive_mismatch")
+    generation = sys.argv[1:] == ["--generation"]
+    if generation:
+        # The generation sbatch verifies the detached hash list and source base first.
+        manifest_fields = {"criteria_sha256": digest(ROOT / "experiments/warmup_timing/CRITERIA.md")}
+    else:
+        if sys.argv[1:]:
+            raise ValueError("unknown_option")
+        path = ROOT / "run-inputs/manifest.json"
+        manifest = json.loads(path.read_text())
+        for name, expected in manifest["files"].items():
+            if digest(ROOT / name) != expected:
+                raise ValueError("input_hash_mismatch")
+        with tarfile.open(ROOT / "run-inputs/source-2af5b97a.tar") as archive:
+            for member in archive.getmembers():
+                if member.isfile():
+                    archived = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+                    if digest(ROOT / member.name) != archived:
+                        raise ValueError("source_archive_mismatch")
+        manifest_fields = {"manifest_sha256": digest(path),
+                           "criteria_sha256": manifest["files"]["run-inputs/CRITERIA.md"]}
     model = Path(os.environ["REPLICA_MODEL_PATH"])
     index = json.loads((model / "model.safetensors.index.json").read_text())
     shards = sorted(set(index["weight_map"].values()))
@@ -58,6 +68,9 @@ def main():
     import safetensors
     if not torch.cuda.is_available():
         raise ValueError("cuda_unavailable")
+    if generation and (torch.cuda.device_count() != 1
+                       or torch.cuda.get_device_name(0) != "NVIDIA RTX A6000"):
+        raise ValueError("gpu_identity")
     result = {
         "event": "preflight", "outcome": "verified", "utc_epoch": time.time(),
         "job_id": os.environ["SLURM_JOB_ID"], "python": sys.version.split()[0],
@@ -68,8 +81,7 @@ def main():
         "gpu_capability": list(torch.cuda.get_device_capability(0)),
         "cuda_runtime": torch.version.cuda,
         "model_id": "Qwen/Qwen3-8B", "model_revision": REVISION,
-        "model_files": inventory, "manifest_sha256": digest(ROOT / "run-inputs/manifest.json"),
-        "criteria_sha256": manifest["files"]["run-inputs/CRITERIA.md"],
+        "model_files": inventory, **manifest_fields,
     }
     print(json.dumps(result, separators=(",", ":")), flush=True)
 

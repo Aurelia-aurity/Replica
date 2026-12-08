@@ -86,6 +86,11 @@ class ChunkTests(unittest.TestCase):
                               ("ab", "abc", "cde") else 513)
         self.assertEqual([d.content for d in drafts], ["ab", "cde"])
 
+    def test_missing_transcript_metadata_is_not_invented_in_embedding_input(self):
+        source = record(units=(SourceUnit("합성 전사", None, "persona", None),))
+        draft, = chunk_record(source, len)
+        self.assertEqual(draft.rendered(), "(persona)\n합성 전사")
+
     def test_long_input_splits_losslessly_with_default_work_budget(self):
         source = record(" 한😀e\u0301 " * 1200)
         drafts = chunk_record(source, lambda text: len(text) + 2)

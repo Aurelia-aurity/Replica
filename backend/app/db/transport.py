@@ -10,12 +10,16 @@ import socket
 import re
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Protocol
+from http.client import HTTPException
+from typing import Any, Final, Mapping, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .errors import DatabaseError, DatabaseUnavailableError, ValidationError
+from .record_text_types import REVIEW_TEXT_COLUMNS
+
+_RESPONSE_LIMIT: Final = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,7 @@ class Settings:
     secret_key: str = field(repr=False)
     timeout_seconds: float = 10.0
     allow_local_http: bool = False
+    record_upload_max_bytes: int = 25 * 1024 * 1024
 
     def __post_init__(self) -> None:
         try:
@@ -143,8 +148,16 @@ class UrllibTransport:
                 response = error
             with response:
                 # Bound memory; raw error responses are intentionally discarded later.
-                raw = response.read(16 * 1024 * 1024 + 1)
-                if len(raw) > 16 * 1024 * 1024:
+                limit = _RESPONSE_LIMIT
+                single_version = (
+                    (method == "GET" and path == "/rest/v1/record_text_versions" and params.get("limit") == "1")
+                    or (method == "POST" and path == "/rest/v1/rpc/confirm_current_record_text")
+                )
+                if response.code == 200 and single_version and params.get("select") == REVIEW_TEXT_COLUMNS:
+                    # A JSON escape can grow one UTF-8 byte to six ASCII bytes; the other fields are bounded.
+                    limit = max(limit, 6 * self._settings.record_upload_max_bytes + 4096)
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
                     raise DatabaseError(code="response_too_large", outcome_unknown=method != "GET")
                 try:
                     payload = json.loads(raw) if raw else None
@@ -154,5 +167,5 @@ class UrllibTransport:
                     else:
                         raise DatabaseError(code="invalid_response", outcome_unknown=method != "GET") from None
                 return Response(response.code, payload)
-        except (URLError, OSError, socket.timeout):
+        except (URLError, OSError, socket.timeout, HTTPException):
             raise DatabaseUnavailableError(outcome_unknown=method != "GET") from None

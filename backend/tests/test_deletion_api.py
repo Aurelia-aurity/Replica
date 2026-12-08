@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app import db
 from app.core.auth import get_user_db
+from app.core.config import get_settings
 from app.core.storage import get_storage
 from app.main import app
 from tests.fakes import ACCOUNT_ID, FakeStorage, FakeUserDB, new_id
@@ -328,3 +329,19 @@ def test_runner_stops_when_asked_even_while_idle():
     worker = _ScriptedWorker()
     _run(worker, 2)
     assert worker.calls >= 2
+
+
+def test_review_and_analysis_writes_are_refused_while_the_account_is_deleting(client, persona):
+    """삭제 API 뒤에 들어온 쓰기 경로(전사 수정·확정, 말투 분석 접수)도 같은 규칙을 따른다."""
+    app.dependency_overrides[get_settings] = lambda: get_settings().model_copy(
+        update={"profile_job_timeout_seconds": 60})
+    client.delete("/account")
+    version = new_id()
+    attempts = [
+        client.patch(f"/text-versions/{version}",
+                     json={"content": "합성", "expected_updated_at": datetime.now(timezone.utc).isoformat()}),
+        client.post(f"/text-versions/{version}/confirm"),
+        client.post(f"/personas/{persona}/style-profile/analysis"),
+    ]
+    for res in attempts:
+        assert res.status_code == 409 and code(res) == "ACCOUNT_DELETING", res.request.url

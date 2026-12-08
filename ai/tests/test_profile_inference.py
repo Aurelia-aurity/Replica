@@ -76,7 +76,8 @@ class ProfileInferenceTests(unittest.TestCase):
             prepared = adapter.prepare(req)
             self.assertEqual(count, len(prepared.token_ids))
             self.assertEqual(runtime.tokenizer.calls[-1], (messages, {
-                "tokenize": True, "add_generation_prompt": True, "enable_thinking": False}))
+                "tokenize": True, "add_generation_prompt": True, "enable_thinking": False,
+                "return_dict": False}))
             self.assertEqual((prepared.used_history_turns, prepared.dropped_history_turns), (0, 0))
         self.assertEqual(runtime.system_prompt, "baseline unchanged")
 

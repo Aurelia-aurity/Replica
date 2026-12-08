@@ -15,7 +15,7 @@ ONE_SPEAKER = "[엄마] [오후 3:12] 안녕\n[엄마] [오후 3:13] 잘 지내�
 PLAIN = "오늘은 날씨가 좋았다.\n산책을 했다.\n".encode()
 PUBLIC_FIELDS = {"id", "persona_id", "kind", "original_name", "mime_type", "size_bytes", "status", "consent_at",
                  "consent_version", "consent_scopes", "error_code", "target_speaker", "provider_speaker",
-                 "created_at", "updated_at"}
+                 "created_at", "updated_at", "reflection_status"}
 
 
 @pytest.fixture
@@ -193,8 +193,8 @@ def test_uploaded_marks_the_record_and_repeating_the_call_is_idempotent(client, 
     put_file(storage, fake_db, record_id, PLAIN)
     first = client.post(f"/records/{record_id}/uploaded")
     again = client.post(f"/records/{record_id}/uploaded")
-    assert first.status_code == 200 and first.json()["status"] == "uploaded"
-    assert again.status_code == 200 and again.json()["status"] == "uploaded"
+    assert first.status_code == 200 and first.json()["status"] == "ready"
+    assert again.status_code == 200 and again.json()["status"] == "ready"
     assert set(first.json()) == PUBLIC_FIELDS
 
 
@@ -206,7 +206,7 @@ def test_kakao_export_needs_both_speakers_and_the_record_stays_uploading_on_422(
     assert fake_db.records[record_id]["status"] == "uploading"
 
     fixed = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": " 엄마", "provider_speaker": "나"})
-    assert fixed.status_code == 200 and fixed.json()["status"] == "uploaded"
+    assert fixed.status_code == 200 and fixed.json()["status"] == "ready"
     assert (fixed.json()["target_speaker"], fixed.json()["provider_speaker"]) == ("엄마", "나")
     assert len(storage.upload_calls) == 1  # 파일을 다시 올릴 필요가 없다(재예약 없음)
 
@@ -257,7 +257,7 @@ def test_single_speaker_is_completed_by_confirming_only_the_target(client, fake_
     record_id = single(client, persona)
     put_file(storage, fake_db, record_id, ONE_SPEAKER)
     res = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": " 엄마 "})
-    assert res.status_code == 200 and res.json()["status"] == "uploaded"
+    assert res.status_code == 200 and res.json()["status"] == "ready"
     assert (res.json()["target_speaker"], res.json()["provider_speaker"]) == ("엄마", None)
     assert len(storage.upload_calls) == 1  # 파일을 다시 올리지 않았다
 
@@ -334,7 +334,7 @@ def test_audio_upload_rejects_speakers(client, fake_db, storage, persona):
     bad = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "엄마", "provider_speaker": "나"})
     assert bad.status_code == 422 and error(bad)["field"] == "target_speaker"
     ok = client.post(f"/records/{record_id}/uploaded")
-    assert ok.status_code == 200 and ok.json()["status"] == "uploaded"
+    assert ok.status_code == 200 and ok.json()["status"] == "ready"
 
 
 @pytest.mark.parametrize("mime, data", [("audio/wav", WAV), ("audio/x-wav", WAV), ("audio/mp4", M4A), ("audio/x-m4a", M4A),
@@ -343,7 +343,7 @@ def test_audio_with_a_matching_signature_is_uploaded(client, fake_db, storage, p
     record_id = reserved(client, persona, kind="audio", mime_type=mime, size_bytes=len(data))
     put_file(storage, fake_db, record_id, data)
     res = client.post(f"/records/{record_id}/uploaded")
-    assert res.status_code == 200 and res.json()["status"] == "uploaded"
+    assert res.status_code == 200 and res.json()["status"] == "ready"
 
 
 @pytest.mark.parametrize("mime, data", [("audio/wav", M4A), ("audio/wav", b"RIFF\x00\x00\x00\x00AVI " + b"\x00" * 24),
@@ -405,7 +405,7 @@ def test_a_single_message_export_needs_the_speaker_confirmation_like_any_other_c
     wrong = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "나"})
     assert wrong.status_code == 422 and error(wrong)["code"] == "SPEAKER_NOT_FOUND"
     ok = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "엄마"})
-    assert ok.status_code == 200 and (ok.json()["status"], ok.json()["target_speaker"]) == ("uploaded", "엄마")
+    assert ok.status_code == 200 and (ok.json()["status"], ok.json()["target_speaker"]) == ("ready", "엄마")
     assert ok.json()["provider_speaker"] is None
 
 
@@ -522,7 +522,7 @@ def test_a_concurrent_call_that_finished_first_is_answered_with_the_current_reco
 
     fake_db.update_record_upload = lose_the_race
     res = client.post(f"/records/{record_id}/uploaded")
-    assert res.status_code == 200 and res.json()["status"] == "uploaded"
+    assert res.status_code == 200 and res.json()["status"] == "ready"
 
 
 def test_a_concurrent_call_that_finished_first_with_other_speakers_is_409_not_200(client, fake_db, storage, persona):
@@ -564,7 +564,7 @@ def _confirmed_kakao(client, fake_db, storage, persona) -> str:
     record_id = reserved(client, persona)
     put_file(storage, fake_db, record_id, KAKAO)
     done = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "엄마", "provider_speaker": "나"})
-    assert done.status_code == 200 and done.json()["status"] == "uploaded"
+    assert done.status_code == 200 and done.json()["status"] == "ready"
     return record_id
 
 
@@ -580,7 +580,7 @@ def test_repeating_uploaded_with_a_compatible_or_no_speaker_choice_is_200(client
     record_id = _confirmed_kakao(client, fake_db, storage, persona)
     res = client.post(f"/records/{record_id}/uploaded") if payload is None else client.post(
         f"/records/{record_id}/uploaded", json=payload)
-    assert res.status_code == 200 and res.json()["status"] == "uploaded"
+    assert res.status_code == 200 and res.json()["status"] == "ready"
     assert (res.json()["target_speaker"], res.json()["provider_speaker"]) == ("엄마", "나")
 
 
@@ -598,7 +598,7 @@ def test_repeating_uploaded_with_a_different_speaker_choice_is_409_and_keeps_the
     res = client.post(f"/records/{record_id}/uploaded", json=payload)
     assert res.status_code == 409 and error(res)["code"] == "CONFLICT"
     stored = fake_db.records[record_id]
-    assert (stored["status"], stored["target_speaker"], stored["provider_speaker"]) == ("uploaded", "엄마", "나")
+    assert (stored["status"], stored["target_speaker"], stored["provider_speaker"]) == ("ready", "엄마", "나")
     assert fake_db.upload_updates == []  # 모순 요청은 아무것도 쓰지 않는다
 
 
@@ -766,7 +766,7 @@ def test_not_allowed_has_an_empty_speaker_list_for_a_file_without_speakers_and_c
     assert (error(res)["code"], error(res)["field"], error(res)["speakers"]) == ("SPEAKER_NOT_ALLOWED", "target_speaker", [])
 
     cleared = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": None, "provider_speaker": None})
-    assert cleared.status_code == 200 and cleared.json()["status"] == "uploaded"
+    assert cleared.status_code == 200 and cleared.json()["status"] == "ready"
     assert (cleared.json()["target_speaker"], cleared.json()["provider_speaker"]) == (None, None)
     assert len(storage.upload_calls) == 1  # 파일을 다시 올리지 않았다
 
@@ -856,7 +856,7 @@ def test_a_speaker_error_is_remembered_in_error_code_and_cleared_when_it_passes(
     assert client.get(f"/records/{record_id}").json()["error_code"] == "speaker_not_found"
 
     done = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "엄마", "provider_speaker": "나"})
-    assert done.status_code == 200 and (done.json()["status"], done.json()["error_code"]) == ("uploaded", None)
+    assert done.status_code == 200 and (done.json()["status"], done.json()["error_code"]) == ("ready", None)
 
 
 def test_a_not_allowed_speaker_error_is_remembered_too(client, fake_db, storage, persona):
@@ -903,7 +903,7 @@ def test_the_final_values_are_saved_in_one_call_with_the_time_the_record_was_rea
     record_id = reserved(client, persona)
     put_file(storage, fake_db, record_id, KAKAO)
     res = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": " 엄마", "provider_speaker": "나"})
-    assert res.status_code == 200 and res.json()["status"] == "uploaded"
+    assert res.status_code == 200 and res.json()["status"] == "ready"
     # 오류를 남기지 않고, 두 화자 키를 모두 명시해 방금 검증한 값을 그대로 저장한다.
     assert fake_db.upload_updates == [{"status": "uploaded", "error_code": None,
                                        "speakers": {"target_speaker": "엄마", "provider_speaker": "나"}}]
@@ -968,7 +968,7 @@ def test_rereserving_after_the_file_is_stored_returns_200_without_a_new_upload(c
 
     # 같은 파일로 /uploaded에서 화자만 고치는 복구 경로가 그대로 이어진다.
     done = client.post(f"/records/{record_id}/uploaded", json={"target_speaker": "엄마", "provider_speaker": "나"})
-    assert done.status_code == 200 and done.json()["status"] == "uploaded"
+    assert done.status_code == 200 and done.json()["status"] == "ready"
 
 
 def test_a_first_reservation_always_returns_an_upload(client, fake_db, storage, persona):

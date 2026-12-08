@@ -21,18 +21,19 @@ class EncodingError(ValueError):
 @dataclass(frozen=True, slots=True)
 class SourceUnit:
     text: str
-    speaker: str
+    speaker: str | None
     role: Role
-    date: str
+    date: str | None
     turn: int | None = None
 
     def __post_init__(self) -> None:
-        if not self.text or not self.speaker.strip():
+        if not self.text or self.speaker is not None and not self.speaker.strip():
             raise EncodingError("invalid_source_unit")
         if self.role not in ("persona", "provider", "other"):
             raise EncodingError("invalid_role")
         try:
-            isodate.fromisoformat(self.date)
+            if self.date is not None:
+                isodate.fromisoformat(self.date)
         except ValueError:
             raise EncodingError("invalid_date") from None
         if self.turn is not None and (type(self.turn) is not int or self.turn < 0):
@@ -102,9 +103,9 @@ class ChunkDraft:
     ordinal: int
     content: str
     spans: tuple[SourceSpan, ...]
-    speaker: str
+    speaker: str | None
     role: Role
-    date: str
+    date: str | None
     source_turns: tuple[int, ...]
     chunker_version: str = CHUNKER_VERSION
 
@@ -112,14 +113,15 @@ class ChunkDraft:
         body = "\n".join(
             self.source.units[span.unit_index].text[span.start:span.end]
             for span in self.spans)
-        return f"{self.date} | {self.speaker} ({self.role})\n{body}"
+        label = f"{self.speaker} ({self.role})" if self.speaker is not None else f"({self.role})"
+        return f"{self.date + ' | ' if self.date is not None else ''}{label}\n{body}"
 
 
 @dataclass(frozen=True, slots=True)
 class EncodingProvenance:
     intended_model: str
     intended_revision: str
-    actual_revision: None = None
+    actual_revision: str | None = None
     identity_status: str = "unverified_local_directory"
     representation: str = "immutable-float32-rows-l2"
     purpose: str = "offline-local-candidate"

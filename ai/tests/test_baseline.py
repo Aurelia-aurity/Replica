@@ -180,7 +180,7 @@ class BaselineTests(unittest.TestCase):
         runtime = self.fake_runtime()
         self.run_fake(runtime)
         self.assertFalse(runtime[2].apply_chat_template.call_args.kwargs["enable_thinking"])
-        self.assertFalse(runtime[3].generate.call_args.kwargs["use_model_defaults"])
+        self.assertFalse(runtime[3].generate.call_args.kwargs["generation_config"].do_sample)
         self.config.write_text(json.dumps({
             "system_prompt": "system", "max_new_tokens": 160, "enable_thinking": "false"}), encoding="utf-8")
         with self.assertRaises(baseline.BaselineError) as ctx:

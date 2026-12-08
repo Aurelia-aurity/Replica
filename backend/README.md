@@ -7,17 +7,82 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 
 ## 현재 상태
 
+- 기록 음성 전사는 E3에서 모의 전사만 사용합니다. 채팅의 `STT_PROVIDER` 설정과 무관하며 전사 인터페이스에는 원본 파일명 대신 중립 이름을 전달합니다. 실제 기록 전사를 켜기 전에는 전송 직전 유효 동의·삭제 상태 재검사, 영속 작업 선점, 결과 불명 시 자동 재발송 금지, 파일 크기·음성 길이·응답 크기·비용 제한이 필요합니다.
+- **운영 배포 전 조건(이번에는 미구현):** 대용량 전사 목록 조회와 업로드 처리에 프로세스 단위 동시성 상한을 두고 병렬 부하를 검증합니다. 기록 STT는 별도 기본 비활성 설정·운영 환경의 모의 전사 차단, 사용자·기록별 호출량과 시간 한도, 다중 프로세스 중복 방지, 429 등 일시 오류의 재시도 정책이 필요합니다. 화자 분리가 없으면 통화 전체가 대화 상대 발화로 처리된다는 안내와 공급자 처리 약관·#74 마스킹 범위도 운영 전에 합의해야 합니다.
+
 - **텍스트 대화 흐름(`/chat/text`)** 은 명세(`../contracts/app-backend`)의 로그인·DB 연동 형식으로 구현했습니다. 로그인한 사용자의
   대화방에 턴을 저장하고, AI를 한 번 호출하고, 결과를 저장합니다. 같은 `turn_id`로 다시 보내면 끝난 답변은 저장된 결과를 돌려줍니다.
 - 대화 상대(`/personas`)와 대화방 생성(`/sessions`)도 같은 방식으로 동작합니다.
 - 가짜 DB·가짜 AI로 시험했습니다. **실제 Supabase와 실제 AI 서버에는 아직 연결해 보지 않았습니다.**
 - **삭제**: `DELETE /records/{id}`·`/personas/{id}`·`/account`(202), `GET /deletion-jobs`, `GET /deletion-jobs/{id}`, `POST /deletion-jobs/{id}/retry`를 구현했습니다. 계정 삭제가 끝나기 전의 쓰기는 409 `ACCOUNT_DELETING`, 로그인 계정이 사라진 토큰은 삭제 작업 상태에 따라 401 `ACCOUNT_DELETED`·`ACCOUNT_DELETION_INCOMPLETE`입니다. 실제 삭제는 `DELETION_WORKER_ENABLED=true`일 때만 처리합니다(기본 꺼짐, 서버 키로 Storage·DB·Auth를 지우므로 개발 DB의 합성 자료로 먼저 확인). **배포 전에 DB에 #145의 SQL이 적용돼 있어야 합니다.** 적용 전에는 업로드 예약(`POST /records`)도 실패합니다. 실제 Supabase에서는 아직 확인하지 않았습니다.
 - **음성 대화 흐름(`/chat/voice`, `/chat/turns/{id}/tts`)** 도 같은 방식으로 구현했습니다(음성 → STT → LLM → TTS, 단계마다 DB 저장).
-  STT·TTS는 아직 **Mock**입니다. 공급자와 호출 규격이 정해지면 `app/clients/stt.py`, `tts.py`에 구현을 추가합니다.
+  STT·TTS는 기본이 **Mock**이고, `STT_PROVIDER`·`TTS_PROVIDER=elevenlabs`로 ElevenLabs(STT `scribe_v2`, TTS `eleven_flash_v2_5`, 한국어)를 쓸 수 있습니다. 설정은 `.env.example`을 따르며 API 키는 `.env`에만 둡니다. 실제 호출은 클라이언트 단위로만 확인했습니다(2026-12-03: 합성 문장 1건의 TTS→STT, 짧은 m4a 녹음 1건의 STT). 서버 API를 거친 음성 대화와 앱의 mp3 재생은 확인하지 않았습니다.
 - `/stt`, `/tts`는 개발 점검용이며 **기본이 꺼져 있습니다**(404). `DEV_SPEECH_ROUTES=true`로 켜도 `APP_ENV=prod`에서는 열리지 않고, `APP_ENV=dev`에서는 로그인(Bearer)이 필요하며, `APP_ENV=local`에서만 로그인 없이 Mock으로 동작합니다.
 - LLM은 `LLM_MODE=mock`(고정 응답) 또는 `remote`(AI 서버 호출 계약 `../contracts/baseline`, 담당자 합의 전)입니다.
 - `app/db/`는 PR #45·#61의 Supabase DB 모듈입니다. #63의 API와 함께 검증하며, #61의 요청 ID 검증 보완을 유지합니다.
   AI 요청 ID를 DB에 먼저 기록해 결과 저장 때 확인하고, `finish_reason`·전체 소요시간(`total_ms`)을 저장하며, 이력은 DB의 최근 20쌍 조회를 씁니다.
+
+### 개인화 대화 오프라인 검증 (#137)
+
+- 텍스트 질문과 음성 전사문은 같은 개인화 경로를 사용합니다. 현재 게시 프로필이 없다고 확인되면 기존 기본 답변 경로를 유지합니다. 프로필 조회 오류나 `read_persona_context`의 상태 충돌을 기본 답변으로 대체하지 않습니다.
+- 개인화 검색은 아래 로컬 CPU 인코더를 설정해야 사용할 수 있습니다. 설정이 없거나 모델과 색인이 맞지 않으면 개인화 검색 오류를 반환합니다. 외부 임베딩 서비스나 0벡터로 대체하지 않습니다.
+- 검색 단계에서는 로컬 인코더만 질문 원문을 처리하며, DB 검색 RPC에는 질문 원문 대신 임베딩 벡터를 보냅니다.
+- 검증에는 가짜 DB·로컬 인코더와 `127.0.0.1` AI 스텁을 사용했습니다. 빈 임시 디렉터리에서 기존 테스트 환경의 Python으로 `-B -m pytest -q -p no:cacheprovider`와 `tests/test_persona_flow.py`, `tests/test_persona_llm.py`, `tests/test_chat_persona_readiness.py`의 절대 경로를 지정합니다.
+- `LLM_TIMEOUT_SECONDS=15`는 E2E용 백엔드 대기 설정입니다. 실제 AI의 `--deadline-seconds 10`은 별도 서버 설정이며 이 오프라인 검증에서는 실제 모델을 실행하지 않았습니다. 백엔드 기본값은 그대로입니다.
+- 아직 개인화에 결속되지 않은 턴은 마지막 프로필 조회와 기본 답변 POST 사이에 프로필이 게시되면 마스킹된 기본 답변 요청을 보낼 수 있습니다. 이 요청이 성공하면 기본 답변을 저장해 앱에 돌려줍니다.
+- `check_persona_chat_turn`과 개인화 POST 사이에 스냅샷이 무효화되면, 방금 무효화된 스냅샷의 마스킹된 근거와 프로필이 한 번 전송될 수 있습니다. 이 POST의 수신처와 필드는 정상 요청과 같습니다. 마스킹된 질문·이력과 계약상 마스킹하지 않는 `display_name`·`provider_address`도 함께 전송됩니다. 이 경우 `finish_persona_chat_turn`은 답변 저장을 막습니다. 프로필 게시와 발송 승인을 같은 DB 잠금 아래에서 순서화하는 RPC는 DB 담당자의 후속 과제입니다.
+- 개인화 POST 직전에 이름과 호칭을 사용자 범위에서 다시 읽어 변경이 감지되면 전송을 막습니다. 마지막 조회 이후에 바뀐 값은 같은 발송 경합으로 한 번 전송될 수 있으며, 이름·호칭 변경만으로는 현재 DB의 저장 가드가 작동하지 않습니다.
+
+#### 로컬 CPU 인코더 설정 (`Refs #137`)
+
+- `QUERY_ENCODER_MODEL_DIR`에 읽기 전용 모델 디렉터리의 절대 경로를, `QUERY_ENCODER_MANIFEST`에 그 디렉터리 밖에 둔 승인 목록 JSON의 절대 경로를 지정합니다. 모델 디렉터리를 지정하지 않으면 기본적으로 꺼져 있습니다.
+- 모델 디렉터리 경로는 실제 디렉터리를 가리켜야 합니다. 경로 자체가 심볼릭 링크나 Windows 정션이면 인코더를 쓸 수 없는 상태로 처리합니다.
+- 승인 목록의 키는 `model_id`, `revision`, `files`입니다. `files`는 디렉터리 안의 모든 파일에 대해 `/`로 구분한 상대 경로와 소문자 SHA-256 해시를 매핑한 객체입니다. 목록은 신뢰할 수 있는 출처의 고정 리비전과 대조해 별도로 승인해야 합니다. 검증할 디렉터리에서 즉석으로 만든 목록은 출처를 증명하지 않습니다. 하위 심볼릭 링크, 누락·추가 파일, 해시 불일치를 거부합니다. 검증 이후에도 모델과 목록을 변경하지 마세요.
+- 기존 `ai/requirements-encoding.txt`의 선택 실행 환경에 백엔드 의존성도 있어야 합니다. 실행 환경의 `PYTHONPATH`에 `ai/src`의 절대 경로를 추가하고 같은 `ai/` 아래 `configs/encoding-candidate.json`을 둡니다. 기본 Docker 이미지는 모델·AI 소스·선택 실행 환경을 포함하지 않습니다. 컨테이너에서 활성화하려면 이미 준비된 선택 실행 환경과 동일한 `ai/src`·`ai/configs` 디렉터리 구성이 필요합니다.
+- 쿼리와 문서는 같은 `LocalEncoder`를 사용합니다. 프로세스에서 처음 사용할 때 이벤트 루프 밖에서 검증·로딩하며, CPU 작업은 한 번에 하나씩 실행합니다. 초기화 실패는 재시작 전까지 유지합니다. `get_query_encoder().encode_records`는 E4가 쓸 문서 청크·벡터·검증된 출처를 반환하며 저장하거나 색인을 활성화하지 않습니다.
+- 승인 목록은 1 MiB를 초과하거나 중복 키가 있으면 거부합니다. 로딩 전후에 모델 파일이 승인 목록과 일치하는지 확인하고, 로딩 후 검증에 실패한 모델은 사용하지 않습니다. SDK는 경로로 파일을 다시 열므로 두 검증 사이의 모든 변경을 감지할 수는 없습니다. 모델 디렉터리와 승인 목록은 계속 읽기 전용으로 유지해야 합니다.
+
+**승인 목록 생성·검토 절차(제안).** AI 담당자가 `nlpai-lab/KURE-v1`의 고정 리비전 `8b418a58414668e75532ed045c22d9ca018ae2b2`를 신뢰할 수 있는 원본 자료와 대조하고, 그 출처에서 확인한 일반 파일만 담은 읽기 전용 사본을 `REFERENCE_MODEL_DIR`로 지정합니다. 배포 담당자는 별도로 준비한 배포용 사본을 `STAGED_MODEL_DIR`로 지정합니다. 두 변수에는 절대 경로를 넣고, 모델 디렉터리 밖의 빈 작업 폴더에서 다음 명령을 실행합니다.
+
+```sh
+make_manifest() {
+  python3.12 -I -B - "$1" <<'PY'
+import json
+import sys
+from hashlib import file_digest
+from pathlib import Path
+from stat import S_ISREG
+
+root = Path(sys.argv[1]).resolve(strict=True)
+files = {}
+
+def fail(error: OSError) -> None:
+    raise error
+
+for directory, _, names in root.walk(on_error=fail):
+    for name in names:
+        path = directory / name
+        if not S_ISREG(path.lstat().st_mode):
+            raise SystemExit("Expected regular files only")
+        with path.open("rb") as stream:
+            files[path.relative_to(root).as_posix()] = file_digest(stream, "sha256").hexdigest()
+if not files:
+    raise SystemExit("Empty model directory")
+print(json.dumps({
+    "model_id": "nlpai-lab/KURE-v1",
+    "revision": "8b418a58414668e75532ed045c22d9ca018ae2b2",
+    "files": files,
+}, sort_keys=True, indent=2))
+PY
+}
+
+make_manifest "$REFERENCE_MODEL_DIR" > reference.json &&
+make_manifest "$STAGED_MODEL_DIR" > staged.json &&
+cmp reference.json staged.json &&
+shasum -a 256 reference.json
+```
+
+`cmp`가 통과했을 때만 AI 담당자가 원본 출처·리비전을 확인하고, 백엔드/인프라 배포 담당자가 동일한 파일 목록·해시를 검토해 승인합니다. 승인 기록에는 출처, 리비전, 확인·승인 담당자와 마지막 명령이 출력한 JSON의 SHA-256을 남깁니다. 배포 담당자가 승인된 `reference.json`을 변경하지 않고 읽기 전용으로 배치한 뒤 `QUERY_ENCODER_MANIFEST`에 그 절대 경로를 설정합니다. 배포 디렉터리 자체를 해시한 결과만으로는 승인하지 않습니다.
 
 ## 폴더 구조
 
@@ -29,7 +94,7 @@ backend/
 │  ├─ routers/         # API 엔드포인트 (health, personas, sessions, chat, speech)
 │  ├─ schemas/         # 요청·응답 형식 (프론트와의 약속)
 │  ├─ services/        # 텍스트(chat_text.py)·음성(chat_voice.py) 대화 한 턴, 단계 공통 처리(turn_stages.py), /stt·/tts 점검(pipeline.py)
-│  ├─ clients/         # 외부 호출 (LLM 서버, STT API, TTS API). STT·TTS는 현재 Mock
+│  ├─ clients/         # 외부 호출 (LLM 서버, STT API, TTS API). STT·TTS는 Mock과 ElevenLabs(elevenlabs.py)
 │  └─ db/              # Supabase 로그인 확인·저장·조회 모듈 (#45, #61)
 ├─ tests/              # pytest
 ├─ Dockerfile          # 컨테이너 이미지 (build context: backend/)
@@ -86,8 +151,11 @@ Swagger(`/docs`)에서 요청·응답 형식을 확인하고 직접 호출해 �
 | `GET /sessions/{id}/turns` | `after_turn_no`, `limit` (로그인 필요) | `{items, after_turn_no, limit}` (`turn_no` 오름차순, 턴 객체) |
 | `DELETE /sessions/{id}` | (로그인 필요) | 204. 대화방과 그 턴의 DB 행만 삭제 |
 | `POST /records` | JSON `{persona_id, kind, original_name, mime_type, size_bytes, consent_at, consent_version, target_speaker?, provider_speaker?, record_id?}` (로그인 필요) | 기록 객체 + 서명 업로드 정보 `upload` (201, 같은 `record_id`·같은 본문의 재예약은 200이며 원본이 이미 Storage에 있으면 `upload`는 `null`). 서명 주소는 비공개 Storage 버킷 `replica-records`로 발급함(버킷은 있음. #120의 직접 호출과 DB 담당의 개발 환경 확인(2026-11-24, #128 코멘트)으로 서명 발급·`PUT`·정보 조회·읽기, 백엔드가 발급한 주소로 올려 `/uploaded` 200, 음성 `Range` 206을 확인함. 재예약(`upload: null`)·화자 확인 재시도·다른 화자 409는 2026-11-28 DB 담당이 `16099d9`로 개발 환경에서 다시 확인함. 만료된 서명 주소의 응답은 아직 확인 전(#120)) |
-| `POST /records/{id}/uploaded` | 선택 JSON `{target_speaker?, provider_speaker?}` (로그인 필요) | 기록 객체. Storage의 원본 존재·크기와 카카오톡 화자 선택을 확인한 뒤 `uploaded`로 바꿈. 이미 처리된 기록은 200(저장된 확정 화자와 다른 값을 보내면 409) |
+| `POST /records/{id}/uploaded` | 선택 JSON `{target_speaker?, provider_speaker?}` (로그인 필요) | 원본과 화자를 검증하고 최초 전사를 처리. TXT는 자동 확정, 음성은 STT 초안. 기록 객체(`ready`·`failed` 또는 동시 요청 처리 중 `uploaded`) |
 | `GET /records`, `GET /records/{id}` | `persona_id`, `limit`, `offset` (로그인 필요) | 목록 `{items, limit, offset}` / 기록 객체 (삭제 중인 기록은 제외) |
+| `GET /records/{id}/text-versions` | (로그인 필요) | `{items}` (`revision` 오름차순) |
+| `PATCH /text-versions/{id}` | JSON `{content, expected_updated_at}` (로그인 필요) | 수정된 초안 |
+| `POST /text-versions/{id}/confirm` | 본문 없음, 필수 `X-Expected-Updated-At` (로그인 필요) | 확정 버전. 시각 누락·불일치 또는 중복 확정은 409 |
 | `POST /chat/text` | JSON `{session_id, turn_id, message}` (로그인 필요) | `{turn_id, answer, is_ai_generated, finish_reason, model_name, timings}` |
 | `POST /chat/voice` | multipart `file`(녹음), `session_id`, `turn_id` (로그인 필요) | `{turn_id, transcript, answer, is_ai_generated, finish_reason, model_name, tts_status, audio_base64, audio_format, tts_error, timings}` |
 | `POST /chat/turns/{turn_id}/tts` | (로그인 필요) 답변이 끝난 턴 | `{turn_id, tts_status, audio_base64, audio_format, timings}` / 합성 중인 턴은 409, 완료된 턴은 DB 변경 없이 다시 합성 |
@@ -168,3 +236,11 @@ API 키 등 비밀 값은 `.env`에만 기록하고 커밋하지 않습니다.
 - DB 테스트만 실행: `python -m unittest discover -s tests -p "test_db*.py" -v`. 전체 백엔드 테스트는 `pytest`이며 `PYTHONPATH=.:tests`는 필요하지 않습니다.
 - 테스트는 저장소의 `contracts/`, `docs/`, `infra/supabase/`도 읽어 함수 계약·사용법·SQL 인자를 대조합니다. `backend/`만 복사한 환경에서는 전체 검사가 실행되지 않으며, 이 문서나 명세·SQL을 수정할 때도 백엔드 테스트를 실행해야 합니다.
 - 실제 읽기 검사는 `REPLICA_DB_LIVE_TEST=1`일 때만, 합성 계정 생성·정리는 `REPLICA_DB_MUTATING_TEST=1`일 때만 실행합니다. 기본 테스트와 CI는 둘 다 비활성입니다. 쓰기 시험은 통합 인계 문서의 동의·정리 절차를 따릅니다.
+
+## 말투 프로필 분석 작업자 (#137)
+
+`PROFILE_JOB_TIMEOUT_SECONDS`를 지정하면 분석 요청을 접수합니다. 기록 확정만으로 작업을 등록하지 않습니다. 별도 프로세스가 `PYTHONPATH=../ai/src python -m app.workers.run_personalization`으로 큐를 한 번 확인합니다. 동시에 여러 요청을 보내지 않도록 작업자를 직렬로 실행합니다.
+
+작업자는 `PROFILE_SERVER_URL`(루프백), `PROFILE_SERVER_TOKEN`, `PROFILE_TOKENIZER_DIR`, `PROFILE_REQUEST_TIMEOUT_SECONDS`, 승인된 로컬 색인 모델 설정 및 Supabase 서비스 설정을 사용합니다. HTTP 대기 시간은 `PROFILE_WORKER_LEASE_SECONDS`보다 짧아야 합니다. `PROFILE_MAX_CALLS`는 작업당 발송 상한입니다. 작업자 토크나이저는 AI 서버에 설정한 모델 스냅샷과 같아야 합니다. 답변용 `LLM_SERVER_URL`과 별개입니다.
+
+작업자는 분석과 병합 각각에서 요청 ID가 일치하는 `500 INFERENCE_FAILED`만 최대 20%까지 건너뜁니다. 분석에 실패한 발화는 제외하고, 병합에 실패하면 왼쪽 결과만 유지합니다. 작업 상태에는 제외한 발화 ID와 고정 실패 라벨을 남기며, AI 오류 원문은 저장하지 않습니다.

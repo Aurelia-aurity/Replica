@@ -11,6 +11,7 @@ from app.schemas.session import SessionCreate, SessionList, SessionOut
 from app.schemas.turn import TurnList
 from app.services import turn_stages as stages
 from app.services.deletion import account_write
+from app.services.history_evidence import public_history
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ async def list_turns(
             rows = await user_db.list_turns(session_id, after_turn_no=after_turn_no, limit=limit)
         except db.DatabaseError as exc:
             logger.warning("pending 단계 정리 실패 type=%s session_id=%s", type(exc).__name__, session_id)
-    return {"items": [db.to_public_row("turn", row) for row in rows], "after_turn_no": after_turn_no, "limit": limit}
+    return {"items": await public_history(user_db, rows), "after_turn_no": after_turn_no, "limit": limit}
 
 
 @router.delete("/{session_id}", status_code=204, summary="대화 삭제 (DB 행만)")

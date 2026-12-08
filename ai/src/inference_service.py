@@ -141,6 +141,7 @@ class Service:
         if timing:
             timing.emit("worker_handoff", job.admitted_ns)
         output_tokens = 0
+        result = None
         try:
             with bind_timing(timing):
                 result = self.engine_for(request).generate(request, prepared)
@@ -165,7 +166,8 @@ class Service:
         except Exception as error:
             # Compute boundary: all failures map to the safe fixed envelope.
             if isinstance(request, persona_contract.PersonaRequest):
-                log_failure(request.request_id, error)
+                log_failure(request.request_id, error, result=(
+                    result if isinstance(result, persona_contract.PersonaGenerated) else None))
             job.status, job.body = 500, error_body(500, request.request_id)
         finally:
             with self.lock:

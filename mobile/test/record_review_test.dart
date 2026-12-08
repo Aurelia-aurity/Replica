@@ -381,92 +381,118 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  test(
-    'draft API uses optimistic locking and reconciles lost confirmation',
-    () async {
-      final auth = ApiTestAuth();
-      addTearDown(auth.dispose);
-      await auth.signIn('preview.a@example.com', 'Replica123!');
-      var content = '합성';
-      var status = 'draft';
-      var confirms = 0;
-      var patches = 0;
-      final updated = DateTime.utc(2026, 10, 30);
-      Map<String, Object?> version() => {
-        'id': 'version',
-        'record_id': 'record',
-        'revision': 1,
-        'content': content,
-        'status': status,
-        'updated_at': updated.toIso8601String(),
-        'confirmed_at': status == 'confirmed'
-            ? updated.toIso8601String()
-            : null,
-      };
-      final client = MockClient((request) async {
-        expect(request.headers['Authorization'], 'Bearer synthetic-test-token');
-        if (request.method == 'PATCH') {
-          patches++;
-          final body = jsonDecode(request.body) as Map;
-          expect(body.keys.toSet(), {'content', 'expected_updated_at'});
-          expect(body['expected_updated_at'], updated.toIso8601String());
-          content = body['content'] as String;
-          return http.Response(
-            jsonEncode(version()),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
+  for (final otherEdit in [false, true]) {
+    test(
+      otherEdit
+          ? 'draft API reports conflict for a different confirmed text'
+          : 'draft API reconciles a lost confirmation with the same text',
+      () async {
+        final auth = ApiTestAuth();
+        addTearDown(auth.dispose);
+        await auth.signIn('preview.a@example.com', 'Replica123!');
+        var content = '합성';
+        var status = 'draft';
+        var confirms = 0;
+        var patches = 0;
+        final updated = DateTime.utc(2026, 10, 30, 0, 0, 0, 123, 456);
+        Map<String, Object?> version() => {
+          'id': 'version',
+          'record_id': 'record',
+          'revision': 1,
+          'content': content,
+          'status': status,
+          'updated_at': updated.toIso8601String(),
+          'confirmed_at': status == 'confirmed'
+              ? updated.toIso8601String()
+              : null,
+        };
+        final client = MockClient((request) async {
+          expect(
+            request.headers['Authorization'],
+            'Bearer synthetic-test-token',
           );
-        }
-        if (request.method == 'POST') {
-          confirms++;
-          status = 'confirmed';
-          throw http.ClientException('lost response');
-        }
-        if (request.url.path.endsWith('text-versions')) {
+          if (request.method == 'PATCH') {
+            patches++;
+            final body = jsonDecode(request.body) as Map;
+            expect(body.keys.toSet(), {'content', 'expected_updated_at'});
+            expect(body['expected_updated_at'], updated.toIso8601String());
+            content = body['content'] as String;
+            return http.Response(
+              jsonEncode(version()),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (request.method == 'POST') {
+            expect(
+              request.headers['X-Expected-Updated-At'],
+              '2026-10-30T00:00:00.123456Z',
+            );
+            expect(request.body, isEmpty);
+            confirms++;
+            status = 'confirmed';
+            throw http.ClientException('lost response');
+          }
+          if (request.url.path.endsWith('text-versions')) {
+            return http.Response(
+              jsonEncode({
+                'items': [version()],
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (request.url.path.endsWith('style-profile')) {
+            return http.Response('null', 200);
+          }
           return http.Response(
             jsonEncode({
-              'items': [version()],
+              'id': 'record',
+              'original_name': '합성.wav',
+              'kind': 'audio',
+              'status': 'ready',
+              'created_at': updated.toIso8601String(),
             }),
             200,
             headers: {'content-type': 'application/json; charset=utf-8'},
           );
-        }
-        if (request.url.path.endsWith('style-profile')) {
-          return http.Response('null', 200);
-        }
-        return http.Response(
-          jsonEncode({
-            'id': 'record',
-            'original_name': '합성.wav',
-            'kind': 'audio',
-            'status': 'ready',
-            'created_at': updated.toIso8601String(),
-          }),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
+        });
+        addTearDown(client.close);
+        final api = ApiRecordService(
+          client: client,
+          baseUrl: Uri.parse('https://example.invalid'),
+          auth: auth,
+          personaId: 'persona',
+          policy: const RecordPolicy(maxBytes: 1000, consentVersion: 'test'),
+          fileTransport: Transfer(),
         );
-      });
-      addTearDown(client.close);
-      final api = ApiRecordService(
-        client: client,
-        baseUrl: Uri.parse('https://example.invalid'),
-        auth: auth,
-        personaId: 'persona',
-        policy: const RecordPolicy(maxBytes: 1000, consentVersion: 'test'),
-        fileTransport: Transfer(),
-      );
-      var v = (await api.review('record')).version!;
-      v = await api.saveText(v, '수정');
-      await expectLater(api.confirmText(v), throwsA(isA<BackendFailure>()));
-      v = await api.confirmText(v);
-      expect(v.status, 'confirmed');
-      expect(confirms, 1);
-      expect(patches, 1);
-      // The current display rule treats confirmed storage as reflected.
-      expect(
-        (await api.review('record')).profile,
-        ReviewProfileState.reflected,
-      );
-    },
-  );
+        var v = (await api.review('record')).version!;
+        v = await api.saveText(v, '수정');
+        if (otherEdit) {
+          content = '다른 기기에서 수정하고 확정한 본문';
+          status = 'confirmed';
+          await expectLater(
+            api.confirmText(v),
+            throwsA(
+              isA<BackendFailure>().having((e) => e.code, 'code', 'CONFLICT'),
+            ),
+          );
+          expect((await api.review('record')).version!.content, content);
+          expect(confirms, 0);
+        } else {
+          await expectLater(api.confirmText(v), throwsA(isA<BackendFailure>()));
+          v = await api.confirmText(v);
+          expect(v.status, 'confirmed');
+          expect(v.content, '수정');
+          expect(confirms, 1);
+        }
+        expect(patches, 1);
+        // The current display rule treats confirmed storage as reflected.
+        expect(
+          (await api.review('record')).profile,
+          ReviewProfileState.reflected,
+        );
+      },
+    );
+  }
 }
