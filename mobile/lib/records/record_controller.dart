@@ -739,10 +739,13 @@ class RecordController extends ChangeNotifier {
     try {
       final status = await service.requestReflection(operationId: operationId);
       _reflectionOperation = null;
-      // A 200 answer may carry an existing job rather than a new one.
+      // A 200 answer may carry an existing job rather than a new one. The
+      // server starts no new job while the latest analysis of the current
+      // records succeeded: a record still failed then had all its lines left
+      // out of it, and asking again does not change that.
       message = switch (status) {
         AnalysisStatus.running => '반영을 다시 진행하고 있어요. 끝나면 ‘반영됨’으로 바뀌어요.',
-        AnalysisStatus.succeeded => '반영이 이미 끝나 있었어요.',
+        AnalysisStatus.succeeded => '최근 분석은 이미 끝났어요. 그래도 ‘반영 실패’인 기록은 분석에서 문장이 모두 빠진 것이라, 다시 요청해도 바뀌지 않아요.',
         AnalysisStatus.unknown => '이전 반영 결과를 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.',
         AnalysisStatus.failed => '이전 요청이 실패로 끝났어요. 한 번 더 다시 요청해 주세요.',
       };

@@ -104,7 +104,8 @@ void main() {
       expect(service.operations.first, service.operations.last);
       // The next request after an answer is a new one.
       service.answers.add(AnalysisStatus.succeeded);
-      expect(await records.requestReflection(), contains('이미 끝나'));
+      // No new job after a succeeded analysis: say why the record stays.
+      expect(await records.requestReflection(), contains('다시 요청해도 바뀌지 않아요'));
       expect(service.operations.last, isNot(service.operations.first));
     });
 
@@ -154,7 +155,7 @@ void main() {
       final service = await pump(tester, _Reflecting());
       expect(find.text('기록 상세'), findsOneWidget);
       expect(find.textContaining('상태    반영 실패'), findsOneWidget);
-      expect(find.textContaining('확정 기록을 모두 다시 반영해요'), findsOneWidget);
+      expect(find.textContaining('확정 기록 전체로 분석을 다시 시도해요'), findsOneWidget);
       service.answers.add(AnalysisStatus.running);
       final request = find.byKey(const ValueKey('reflection-request'));
       await tester.ensureVisible(request);

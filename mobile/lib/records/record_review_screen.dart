@@ -997,7 +997,7 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
         Icons.error_outline,
         const Color(0xFFB3261E),
         widget.records.service.canRequestReflection
-            ? '개인화 반영에 실패했어요. 다시 요청하면 이 대화 상대의 확정 기록을 모두 다시 반영해요.'
+            ? '개인화 반영에 실패했어요. 다시 요청하면 이 대화 상대의 확정 기록 전체로 분석을 다시 시도해요.'
             : '개인화 반영에 실패했어요.',
       ),
       ReviewProfileState.available => (
