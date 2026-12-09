@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPException
 import json
 import math
+import os
 import threading
 import uuid
 
@@ -19,6 +20,8 @@ def send(port, timeout, data=None, sent=None, method="POST", path="/v1/baseline/
     try:
         body = json.dumps(data).encode()
         headers = {"Content-Type": "application/json"}
+        if token := os.environ.get("REPLICA_SERVICE_TOKEN"):
+            headers["Authorization"] = f"Bearer {token}"
         if raw_limit:
             body = b""
             headers["Content-Length"] = "262145"

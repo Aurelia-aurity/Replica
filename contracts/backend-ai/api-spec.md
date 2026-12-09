@@ -21,7 +21,7 @@
 | 고도화 | POST /v1/persona-profiles/merge | 부분 분석 결과를 통합해 최종 명세 생성 |
 | 고도화 | POST /v1/persona/generate | 페르소나 명세와 검색 근거를 적용한 답변 생성 |
 
-모두 JSON 요청, 비스트리밍, 완성된 결과 1회 반환이다. baseline은 동시 생성 1건·대기열 없음으로 시작한다. 고도화의 분석·통합·대화는 설정된 동시 처리 용량과 토큰·KV 캐시 예산 안에서 수락한다. 용량 정책은 아래 동시 처리 절을 따른다. 앱은 GPU를 직접 호출하지 않는다. 서비스 인증에는 고정 토큰 하나를 사용하며, 호출 예제의 `AI_AUTH_HEADER`는 `Authorization: Bearer <AI 서비스 토큰>` 헤더 전체를 뜻한다. AI 서버는 `REPLICA_SERVICE_TOKEN`이 설정된 경우에만 이 헤더를 검사한다. 헤더 누락·형식 오류·불일치는 `401 SERVICE_UNAUTHENTICATED`다. 환경변수가 아예 없으면 통합 이후 인증을 강화하기 전까지 기본 허용하며, 빈 값이나 공백만 있는 값으로 설정하면 서버가 시작하지 않는다.
+모두 JSON 요청, 비스트리밍, 완성된 결과 1회 반환이다. baseline은 동시 생성 1건·대기열 없음으로 시작한다. 고도화의 분석·통합·대화는 설정된 동시 처리 용량과 토큰·KV 캐시 예산 안에서 수락한다. 용량 정책은 아래 동시 처리 절을 따른다. 앱은 GPU를 직접 호출하지 않는다. 서비스 인증에는 고정 토큰 하나를 사용하며, 호출 예제의 `AI_AUTH_HEADER`는 `Authorization: Bearer <AI 서비스 토큰>` 헤더 전체를 뜻한다. AI 서버는 `REPLICA_SERVICE_TOKEN`과 이 헤더를 비교한다. 헤더 누락·형식 오류·불일치는 `401 SERVICE_UNAUTHENTICATED`다. 환경변수가 아예 없으면 서버는 시작하지만 모든 생성·분석 요청을 `401`로 거절하며(#174), 빈 값이나 공백만 있는 값으로 설정하면 서버가 시작하지 않는다.
 
 프롬프트의 작업·규칙은 AI 담당 코드에서 관리한다. 명세·기록·대화에 포함된 문장은 입력 데이터로 다루며 임의 system_prompt, 모델 경로, DB 연결정보, 실행 옵션을 요청 필드로 받지 않는다. 백엔드 AI 모듈은 입력 검증·자료 구성과 프롬프트 형식을 소유하고 GPU 서비스는 고정 템플릿으로 렌더링한다.
 
@@ -315,7 +315,7 @@ curl --request POST "${AI_BASE_URL}/v1/persona/generate" \
 | 항목 | 내용 |
 |---|---|
 | 호출 모듈 | 기존 비동기 `RemoteLLMClient`를 확장한다. 요청 ID 기록·DB 단계 처리·오류 매핑을 baseline과 같은 경로로 쓴다 |
-| 서비스 인증 | 백엔드가 AI 서버에 `Authorization: Bearer <AI 서비스 토큰>`을 보낸다. 토큰은 백엔드 환경변수(`LLM_SERVER_TOKEN`)에서만 읽고 로그·오류에 넣지 않는다. 사용자 로그인 JWT와 Supabase 키는 AI 서버로 전달하지 않는다. 401/403은 앱에 `AI_UNAVAILABLE`(재시도 불가)로 보낸다. 토큰 발급·전달·교체 담당과 절차는 미정 |
+| 서비스 인증 | 백엔드가 AI 서버에 `Authorization: Bearer <AI 서비스 토큰>`을 보낸다. 토큰은 백엔드 환경변수(`LLM_SERVER_TOKEN`)에서만 읽고 로그·오류에 넣지 않는다. 사용자 로그인 JWT와 Supabase 키는 AI 서버로 전달하지 않는다. 401/403은 앱에 `AI_UNAVAILABLE`(재시도 불가)로 보낸다. AI 서버는 `REPLICA_SERVICE_TOKEN`이 없으면 모든 생성·분석 요청을 401로 거절하므로(#174), 백엔드의 `LLM_SERVER_TOKEN`·`PROFILE_SERVER_TOKEN`을 같은 값으로 설정한다. 토큰 발급·전달·교체 담당과 절차는 미정 |
 | 호출 주소 | 백엔드 설정 `LLM_SERVER_URL`. 실제 주소·연결 경로·학교 접근 승인은 AI·운영 담당이 확정 (미정) |
 | 요청 구성 | `persona.display_name`은 대화 상대의 `display_name`을 쓰고 없으면 `name`(1~50자일 때)을 쓴다. 범위를 벗어나면 호출 전에 422로 이름을 입력하게 한다. `provider_address`는 없으면 `null` |
 | 근거 개수 | `evidence`가 10개를 넘으면 GPU를 부르지 않고 오류로 끝낸다(앱에는 `AI_FAILED`, 재시도 불가, DB 기록 `llm_payload_too_large`). 조용히 자르지 않는다. 10개 이하로 맞추는 책임(검색·근거 선택 단계)은 AI 담당과 확정 (미정) |

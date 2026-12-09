@@ -93,8 +93,9 @@ def from_database_error(
 def _request_validation_error(exc: RequestValidationError) -> AppError:
     first = exc.errors()[0] if exc.errors() else {}
     loc = first.get("loc", ())
-    field = str(loc[-1]) if len(loc) > 1 else None
     kind = first.get("type", "")
+    # 정의하지 않은 키의 이름은 보낸 쪽이 정한 값이라 응답에 되돌려 주지 않는다(#174).
+    field = str(loc[-1]) if len(loc) > 1 and kind != "extra_forbidden" else None
     if field == "message":
         if kind == "string_too_long":
             return AppError(422, "MESSAGE_TOO_LONG", MESSAGE_TOO_LONG_MESSAGE, retryable=False, field="message")

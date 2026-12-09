@@ -244,8 +244,8 @@ tokenizer, model and CUDA doubles. It checks three synthetic persona calls
 (evidence, no evidence, history), response/profile IDs, evidence subsets and the
 model label. Each case sends once. It is not production backend integration or
 school-GPU verification. The server uses a single fixed `Authorization: Bearer`
-token when `REPLICA_SERVICE_TOKEN` is set. If the variable is unset, requests
-are allowed without authentication; an empty or whitespace-only setting
+token when `REPLICA_SERVICE_TOKEN` is set. If the variable is unset, `server.py`
+rejects every generation and analysis call; an empty or whitespace-only setting
 prevents startup. Missing, malformed or mismatched credentials return
 `401 SERVICE_UNAUTHENTICATED`. `/readyz` and `/healthz` do not require
 authentication. `test_persona_call_auth.py` and `test_persona_call_faults.py`
@@ -285,7 +285,7 @@ cover auth ordering, private logs, shared slots and disconnect/504 recovery.
 
 ### 서비스 인증·추론 마감·준비 상태
 
-AI 서버를 시작할 때 `REPLICA_SERVICE_TOKEN`에 고정 토큰을 설정하면 생성·분석 POST 요청에 `Authorization: Bearer <토큰>`이 필요합니다. 백엔드가 보내는 `LLM_SERVER_TOKEN`과 같은 값을 사용하세요. 헤더가 없거나 형식 또는 토큰이 일치하지 않으면 `401 SERVICE_UNAUTHENTICATED`를 반환합니다. 환경변수가 아예 없으면 인증 없이 허용하고, 빈 문자열이나 공백만 있는 값으로 설정하면 서버가 시작하지 않습니다. 서버는 시작 시 인증이 켜졌는지 한 줄로 기록하며 토큰 값은 남기지 않습니다. 인증은 원시 본문 크기 검사 뒤, 본문 읽기와 JSON 파싱 전에 수행합니다. `/healthz`와 `/readyz`에는 인증이 필요하지 않으며, 서버는 `127.0.0.1`에만 바인딩합니다.
+AI 서버를 시작할 때 `REPLICA_SERVICE_TOKEN`에 고정 토큰을 설정하면 생성·분석 POST 요청에 `Authorization: Bearer <토큰>`이 필요합니다. 백엔드가 보내는 `LLM_SERVER_TOKEN`과 같은 값을 사용하세요. 헤더가 없거나 형식 또는 토큰이 일치하지 않으면 `401 SERVICE_UNAUTHENTICATED`를 반환합니다. 환경변수가 아예 없으면 서버는 시작하지만 모든 생성·분석 요청을 `401`로 거절합니다(#174). 빈 문자열이나 공백만 있는 값으로 설정하면 서버가 시작하지 않습니다. `smoke_baseline.py`는 같은 환경변수가 있으면 토큰을 함께 보냅니다. 서버는 시작 시 인증 상태(`enabled` 또는 `blocked`)를 한 줄로 기록하며 토큰 값은 남기지 않습니다. 인증은 원시 본문 크기 검사 뒤, 본문 읽기와 JSON 파싱 전에 수행합니다. `/healthz`와 `/readyz`에는 인증이 필요하지 않으며, 서버는 `127.0.0.1`에만 바인딩합니다.
 
 추론 마감 수치는 합의되지 않았습니다. `--deadline-seconds`는 선택적 양수 설정이며 기본값은 미설정입니다. 지정하면 수락한 생성 작업의 완료 대기에 적용하고, 504 후에도 계산은 계속됩니다. smoke의 `--timeout`은 클라이언트 대기 제한일 뿐 GPU 취소가 아닙니다. 전송 실패 결과는 UNKNOWN이며 자동 재시도하지 않습니다.
 

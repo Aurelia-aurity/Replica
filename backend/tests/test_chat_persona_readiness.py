@@ -92,6 +92,20 @@ def test_errors_never_fall_back(flow, ai_stub, caplog, fault, status, code, sent
         assert "llm_encoder_mismatch" in caplog.text and "llm_encoder_mismatch" not in response.text
 
 
+@pytest.mark.parametrize(("change", "field"), [
+    ({"display_name": "가" * 201}, "display_name"),
+    ({"provider_address": "가" * 201}, "provider_address"),
+    ({"display_name": "가" * 201, "provider_address": "가" * 201}, "display_name"),
+], ids=["name", "address", "both"])
+def test_invalid_identity_reports_which_field(flow, ai_stub, change, field):
+    _, store = flow
+    store.persona.update(change)
+    response = send(flow, new_id())
+    error = response.json()["error"]
+    assert (response.status_code, error["code"], error["field"]) == (422, "INVALID_INPUT", field)
+    assert "가" * 201 not in response.text and ai_stub.calls == []
+
+
 def test_encoder_error_is_safe(flow, ai_stub, monkeypatch, caplog):
     class FailedEncoder:
         async def encode(self, question: str):

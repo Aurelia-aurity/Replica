@@ -508,7 +508,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 항목 | 내용 |
 |---|---|
 | 표시 | `display_name`이 `null`이면 앱은 `name`을 표시합니다 |
-| 개인화 호출 | 서버는 `display_name`을 쓰고, 없으면 `name`(1~50자일 때)을 씁니다. `name`이 범위를 벗어나면 개인화 호출 전에 422(`INVALID_INPUT`, `field: display_name`)로 이름을 입력하게 합니다 |
+| 개인화 호출 | 서버는 `display_name`을 쓰고, 없으면 `name`(1~50자일 때)을 씁니다. `name`이 범위를 벗어나면 개인화 호출 전에 422(`INVALID_INPUT`, `field: display_name`)로 이름을 입력하게 합니다. 저장된 `provider_address`가 범위를 벗어난 경우는 `field: provider_address`입니다. 둘 다 벗어나면 `display_name`을 먼저 알립니다 |
 | 자료 개정 | 호칭은 기록(자료)이 아니므로 `data_revision`을 올리지 않고 말투 프로필을 다시 분석하지 않습니다. 호칭 편집은 카카오톡 기록의 화자 확인을 대신하지 않습니다 |
 | 편집값 보호 | 분석 결과가 이 값을 덮어쓰지 않습니다. 자동 추출 후보는 말투 프로필의 `speech_style.address_terms`로만 제공합니다 |
 | 입력 한도 | 앱의 이름·호칭 입력 한도도 서버와 같은 50자에 맞춥니다(#94 초안의 20자는 50자로 바꾸도록 요청) |
@@ -700,6 +700,7 @@ SC-13(이름 입력·수정)은 `display_name`을 바꾸고, `provider_address`�
 | 409 | `CONFLICT` | 같은 `record_id`인데 화자 값 외 필드가 다르거나 이미 `uploading`이 아님 | 새 `record_id`로 예약 |
 | 413 | `FILE_TOO_LARGE`(`field: size_bytes`) | 25 MiB 초과 | 더 작은 파일 |
 | 422 | `INVALID_INPUT`(`field`) | 형식·MIME·`size_bytes` 0·`consent_at` 미래·화자 형식 오류 | 값을 고쳐 다시 예약 |
+| 422 | `AUDIO_RECORD_UNAVAILABLE`(`field: kind`, `retryable: false`) | 운영 환경(`APP_ENV=prod`)에서 `kind: audio` 예약. 기록 행과 업로드 주소를 만들지 않음 | 음성 원본을 올리지 않고 텍스트 기록을 안내 |
 | 503 | `DB_UNAVAILABLE`(`retryable: true`) | Storage가 서명 주소를 발급하지 못함. 기록 행은 이미 만들어져 있음 | 같은 `record_id`로 다시 예약(화자 값 외 필드는 같게. 200과 새 `upload`, 원본이 이미 올라가 있으면 `upload: null`) |
 
 <a id="a-record-uploaded"></a>
@@ -716,7 +717,7 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 
 서버는 Storage에 원본이 있고 `size_bytes`와 같은지 확인한 뒤 `uploaded`로 바꿉니다. 원본이 없으면 409 `UPLOAD_MISSING`, 원본은 있지만 크기가 `size_bytes`와 다르면 409 `UPLOAD_SIZE_MISMATCH`입니다(제안). 복구 절차는 두 경우가 다릅니다(아래 '기록 파일 업로드'의 '끊긴 전송·응답 유실'). 이미 `uploaded` 이후 상태인 기록에 다시 호출하면(응답을 받지 못해 재호출한 경우) 200으로 현재 기록을 그대로 돌려줍니다. 다만 200은 본문이 없거나 화자 키를 생략했거나 보낸 값(앞뒤 공백 제거)이 저장된 확정값과 같을 때만이며, 저장된 확정값과 다른 화자 값을 보내면 409 `CONFLICT`입니다(제안. 앱 담당이 동의했고 DB 담당이 개발 환경에서 확인했으며 PM 승인 전). 동시에 다른 요청이 먼저 다른 화자로 확정한 경우도 같습니다. 완료 검증까지 마친 요청이 저장 직전에 충돌했다면, 그때 적용한 최종 화자 쌍(본문에서 생략한 키는 예약값)이 새로 확정된 값과 다를 때 본문이 없었어도 409입니다(같은 쌍이면 200). 명시적 `null`은 '없음'이므로 저장값이 있으면 409입니다. 확정된 화자는 이 호출로 바꾸지 않으며(확정 뒤 변경은 #10), 호출한 쪽이 고른 화자가 저장된 것으로 오인하지 않도록 하기 위한 규칙입니다.
 
-**텍스트 기록**은 화자 검증을 통과한 뒤 `revision 1`을 만들고 자동 확정합니다. **음성 기록**은 STT로 `revision 1`을 만들되 `draft`로 남깁니다. 두 경로 모두 초안 생성과 `ready` 기록은 한 트랜잭션입니다. 원본 읽기·텍스트 처리·STT 실패는 각각 `record_source_unavailable`, `record_invalid_text`, `record_stt_failed` 중 하나를 `error_code`에 남기고 기록은 `failed`가 됩니다. 확정은 개인화 반영이 아니며 마스킹·색인·프로필 분석은 여기서 수행하지 않습니다. 정책 합의 전에는 합성 자료로만 검증합니다.
+**텍스트 기록**은 화자 검증을 통과한 뒤 `revision 1`을 만들고 자동 확정합니다. **음성 기록**은 STT로 `revision 1`을 만들되 `draft`로 남깁니다. 현재 기록 전사는 모의 전사뿐이라 운영 환경(`APP_ENV=prod`)에서는 음성 기록을 받지 않습니다. 예약에서 422(`AUDIO_RECORD_UNAVAILABLE`)로 거절하며, 이미 예약된 음성 기록은 `failed`(`record_stt_failed`)가 됩니다. 두 경로 모두 초안 생성과 `ready` 기록은 한 트랜잭션입니다. 원본 읽기·텍스트 처리·STT 실패는 각각 `record_source_unavailable`, `record_invalid_text`, `record_stt_failed` 중 하나를 `error_code`에 남기고 기록은 `failed`가 됩니다. 확정은 개인화 반영이 아니며 마스킹·색인·프로필 분석은 여기서 수행하지 않습니다. 정책 합의 전에는 합성 자료로만 검증합니다.
 
 ##### 요청
 
@@ -1301,7 +1302,8 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 | 요청·응답 규격 | `POST /records` 응답의 `upload`(`url`, `method`, `headers`, `expires_at`), 완료는 `POST /records/{record_id}/uploaded`. 재예약인데 원본이 이미 있으면 `upload`는 `null`이며 앱은 올리지 않고 완료를 호출합니다 |
 | 끊긴 전송·응답 유실 | 앱은 먼저 `POST /records/{record_id}/uploaded`를 호출합니다. 200이면 올라간 것이므로 끝입니다. 409 `UPLOAD_MISSING`이면 원본이 없는 것이므로 같은 서명 주소로 `PUT`을 다시 보내고, 서명이 만료됐거나 같은 주소가 거절되면 같은 `record_id`로 재예약해 새 `upload`를 받습니다(원본이 이미 올라가 있으면 서명을 새로 발급하지 않고 `upload`가 `null`이므로, 그 경우 앱은 올리지 않고 `/uploaded`를 호출합니다). 원본이 이미 저장된 뒤에는 같은 주소로 다시 `PUT`할 수 없습니다(Storage가 바깥 HTTP 400·본문 `KeyAlreadyExists`, DB 담당 개발 환경 실측). 원본이 없을 때 같은 주소를 다시 쓸 수 있는지는 확인하지 않았습니다. 409 `UPLOAD_SIZE_MISMATCH`이면 크기가 다른 객체가 이미 저장된 것입니다. 원본은 덮어쓸 수 없어 같은 `record_id`로는 복구되지 않으므로, 앱은 기록을 삭제(`DELETE /records/{record_id}`)한 뒤 새 `record_id`로 다시 예약합니다. 기기의 원본 크기가 예약 때 크기와 같으면 같은 파일·동의·화자 선택으로 다시 올리고, 다르면 파일이 바뀐 것이므로 사용자에게 다시 선택하게 합니다. 크기가 다른 객체가 남은 기록의 삭제와 원본 객체 정리는 삭제 작업(#11과 후속 구현 이슈)에서 정합니다. 완료 호출의 응답을 잃어도 같은 호출을 반복하면 되며 이미 처리된 기록은 200입니다(같은 화자 값이거나 화자를 생략한 경우. 저장된 확정값과 다른 값을 보내면 409) |
 | Storage 오류 | Storage가 돌려주는 서명 만료·거절 오류는 백엔드 오류 봉투가 아니며, 앱은 백엔드 401(로그아웃)과 구분해 재예약으로 처리합니다. 개발 환경 실측(DB 담당, 2026-11-24)은 중복 `PUT`이 바깥 HTTP 400·본문 `KeyAlreadyExists`, 25 MiB 초과가 400·본문 413 `EntityTooLarge`, 허용하지 않는 MIME이 400이었습니다. 만료된 서명 주소의 응답은 확인하지 못했습니다(미확인) |
-| 마스킹·원본 보관 범위 | 미정 (이슈 #74) |
+| 마스킹 범위 | 백엔드가 AI 서버로 보내는 요청에만 적용합니다(#74, #179). 저장한 원문, 전사문, 대화 이력은 가리지 않고 앱에 그대로 보냅니다. 인용 근거는 AI에 전달한 마스킹된 글입니다. `display_name`·`provider_address`는 가리지 않습니다. 형식 기반 규칙이라 누락과 과잉이 있을 수 있습니다(`contracts/backend-ai/api-spec.md`) |
+| 원본 보관 범위 | 원본 파일·전사문·대화 이력은 마스킹하지 않고 그대로 보관합니다. 지우는 방법은 삭제 API 계약을 따릅니다(#74, #179) |
 
 <a id="s2"></a>
 
@@ -1331,7 +1333,7 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 | error.stage | string \| null | 실패한 단계. `stt` · `llm` · `tts`. 해당 없으면 `null` |
 | error.turn_id | uuid \| null | 대화 턴 오류일 때 해당 턴 id (재시도·재조회용) |
 | error.retryable | boolean | 사용자가 같은 요청을 다시 시도해도 되는지 |
-| error.field | string \| null | 입력 오류일 때 문제가 된 필드 이름 |
+| error.field | string \| null | 입력 오류일 때 문제가 된 필드 이름. 정의하지 않은 키를 보낸 오류는 키 이름을 되돌려 주지 않고 `null`. 따라서 `null`만 보고 원인(파일 내용 거절 등)을 단정하지 않습니다 |
 | error.speakers | string[] | (제안) 화자 오류(`SPEAKER_REQUIRED`·`SPEAKER_NOT_FOUND`·`SPEAKER_NOT_ALLOWED`)에서만 들어 있는 선택 필드. 서버가 파일에서 판정한 화자 이름 목록(메시지가 많은 순, 같으면 파일에 먼저 나온 순, 추가로 자르지 않으며, 파일당 서로 다른 화자는 2000명까지이므로 목록도 그 이하입니다)이며 카카오톡이 아니면 빈 배열입니다. 다른 오류에는 이 키가 없습니다. 같은 사용자의 파일 안 이름이므로 다른 사용자에게 노출되지 않습니다 |
 
 프레임워크가 만드는 오류도 같은 형식입니다 (#67). 존재하지 않는 경로(404 `NOT_FOUND`), 허용되지 않는 메서드(405 `METHOD_NOT_ALLOWED`, `Allow` 헤더 유지), 요청 본문 크기 초과(413), 깨진 multipart 등 본문을 해석하지 못한 경우(400 `INVALID_INPUT`)는 `detail` 대신 `error` 본문으로 응답합니다. 오류 본문에는 입력 내용이나 서버 내부 정보를 넣지 않습니다. 요청 본문이 JSON이 아닐 때의 `INVALID_INPUT`은 `field`에 `"0"` 같은 값이 올 수 있습니다.
