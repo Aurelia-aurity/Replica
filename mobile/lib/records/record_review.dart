@@ -50,11 +50,15 @@ class RecordReview {
   const RecordReview({
     required this.record,
     this.version,
-    this.profile = ReviewProfileState.unknown,
+    this._profile,
   });
   final RecordEntry record;
   final TextVersion? version;
-  final ReviewProfileState profile;
+  final ReviewProfileState? _profile;
+
+  /// How far the record's confirmed text has been reflected; by default what
+  /// the record reports.
+  ReviewProfileState get profile => _profile ?? record.personalization;
 }
 
 abstract class RecordReviewService {
@@ -244,14 +248,17 @@ class RecordReviewController extends ChangeNotifier {
         if (version.status != 'confirmed' || version.confirmedAt == null) {
           throw StateError('Invalid confirmation');
         }
+        // Confirmed is not reflected yet: the server reflects the new text
+        // afterwards (`reflection_status: pending`).
         value = RecordReview(
           record: value!.record.copyWith(
             textConfirmed: true,
+            draftPending: false,
             confirmedAt: version.confirmedAt,
-            personalization: ReviewProfileState.reflected,
+            personalization: ReviewProfileState.processing,
           ),
           version: version,
-          profile: ReviewProfileState.reflected,
+          profile: ReviewProfileState.processing,
         );
       }
       drafts.remove(recordId);

@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../profile/style_profile_models.dart';
 import '../services/backend_service.dart';
 import 'record_deletion.dart';
 import 'record_models.dart';
@@ -474,6 +475,11 @@ class RecordController extends ChangeNotifier {
       } else {
         uploadRetryAllowed = error is! BackendFailure || error.retryable;
         uploadError = _uploadMessage(error);
+        // The server kept the record it could not process: the list shows it
+        // as failed.
+        if (error is BackendFailure && error.code == 'RECORD_FAILED') {
+          await refresh();
+        }
       }
     } finally {
       current.onProgress = null;
@@ -710,6 +716,58 @@ class RecordController extends ChangeNotifier {
     consent = false;
     uploadError = null;
     uploadRetryAllowed = true;
+  }
+
+  /// A reflection request is being sent ([requestReflection]).
+  bool requestingReflection = false;
+
+  /// `operation_id` of a reflection request whose answer was lost; reused by
+  /// its retry so it never starts a second job.
+  String? _reflectionOperation;
+
+  /// Asks the server to reflect the partner's confirmed records again after a
+  /// failed reflection, then reloads the list. One request covers every
+  /// record of the partner. Returns what to tell the user.
+  Future<String> requestReflection() async {
+    if (!service.canRequestReflection || requestingReflection) {
+      return '반영을 다시 요청할 수 없어요.';
+    }
+    requestingReflection = true;
+    _changed();
+    final operationId = _reflectionOperation ??= newOperationId();
+    String message;
+    try {
+      final status = await service.requestReflection(operationId: operationId);
+      _reflectionOperation = null;
+      // A 200 answer may carry an existing job rather than a new one.
+      message = switch (status) {
+        AnalysisStatus.running => '반영을 다시 진행하고 있어요. 끝나면 ‘반영됨’으로 바뀌어요.',
+        AnalysisStatus.succeeded => '반영이 이미 끝나 있었어요.',
+        AnalysisStatus.unknown => '이전 반영 결과를 아직 확인하고 있어요. 잠시 후 다시 시도해 주세요.',
+        AnalysisStatus.failed => '이전 요청이 실패로 끝났어요. 한 번 더 다시 요청해 주세요.',
+      };
+    } catch (error) {
+      // Only an unanswered request may have started a job on the server.
+      if (!(error is BackendFailure &&
+          error.kind == BackendFailureKind.network)) {
+        _reflectionOperation = null;
+      }
+      message = switch (error) {
+        BackendFailure(code: 'INVALID_INPUT') => '확정된 기록이 없어 다시 요청할 수 없어요.',
+        // The server is not set up to take analysis requests.
+        BackendFailure(code: 'ANALYSIS_UNAVAILABLE') => '지금은 반영을 다시 요청할 수 없어요.',
+        BackendFailure(code: 'NOT_FOUND') => '대화 상대를 찾을 수 없어요.',
+        BackendFailure(kind: BackendFailureKind.network) =>
+          '네트워크 연결이 불안정해요. 다시 시도해 주세요.',
+        _ => '반영을 다시 요청하지 못했어요. 잠시 후 다시 시도해 주세요.',
+      };
+    } finally {
+      requestingReflection = false;
+      _changed();
+    }
+    // The list shows where the reflection now stands, whatever the answer.
+    if (!_disposed) await refresh();
+    return message;
   }
 
   Future<void> retry(RecordEntry entry) async {

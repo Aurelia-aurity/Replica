@@ -5,10 +5,19 @@ enum RecordKind { text, audio }
 
 enum RecordStatus { uploading, uploaded, processing, ready, failed, deleting }
 
-/// How far a confirmed transcript has reached the personalization pipeline.
+/// `reflection_status` of a record (#137): whether its confirmed text has
+/// reached both the search index and the speech profile. Confirming is not
+/// reflecting: a confirmed record stays `pending` until an analysis publishes
+/// it, and is `failed` when that analysis failed or left all its lines out.
+/// `none` means nothing is confirmed (or the record is not ready).
+enum ReflectionStatus { none, pending, reflected, failed }
+
+/// How far a confirmed transcript has reached the personalization pipeline,
+/// as the record screens show it.
 ///
-/// For the current UI, reflected means text upload or audio transcript
-/// confirmation was saved successfully. Profile/index completion is separate.
+/// Server records take it from [ReflectionStatus]: `pending` is [processing],
+/// `reflected` is [reflected], `failed` is [failed] and `none` is [unknown].
+/// The preview has no server and shows its saved records as [reflected].
 enum ReviewProfileState {
   unknown,
   available,
@@ -73,17 +82,22 @@ class RecordEntry {
     this.durationSeconds,
     bool confirmed = false,
     this.textConfirmed = false,
+    this.draftPending = false,
+    this.reflection,
     ReviewProfileState? personalization,
     this.confirmedAt,
     this.errorCode,
     this.speakers,
   }) : personalization =
            personalization ??
-           (confirmed ||
-                   (kind == RecordKind.text &&
-                       (status == RecordStatus.uploaded ||
-                           status == RecordStatus.processing ||
-                           status == RecordStatus.ready))
+           (reflection == ReflectionStatus.pending
+               ? ReviewProfileState.processing
+               : reflection == ReflectionStatus.reflected
+               ? ReviewProfileState.reflected
+               : reflection == ReflectionStatus.failed
+               ? ReviewProfileState.failed
+               // The preview has no server: a saved record is reflected.
+               : reflection == null && confirmed
                ? ReviewProfileState.reflected
                : ReviewProfileState.unknown);
   final String id;
@@ -94,8 +108,17 @@ class RecordEntry {
   final int? sizeBytes;
   final int? durationSeconds;
 
-  /// A server-confirmed transcript, separate from the stored-text UI badge.
+  /// The latest transcript was found confirmed on the server.
   final bool textConfirmed;
+
+  /// The latest audio transcript was found to be a draft waiting for the
+  /// user's confirmation, even if an earlier revision is confirmed. Text
+  /// records have no confirm step in the app, so they never set it.
+  final bool draftPending;
+
+  /// What the server reported as `reflection_status`; null for records that
+  /// did not come from the server (the preview).
+  final ReflectionStatus? reflection;
   final DateTime? confirmedAt;
   final ReviewProfileState personalization;
 
@@ -106,8 +129,14 @@ class RecordEntry {
   /// record object did not carry the fields.
   final StoredSpeakers? speakers;
 
-  /// Saved successfully according to the current UI completion rule.
-  bool get confirmed => personalization == ReviewProfileState.reflected;
+  /// The record has a confirmed text (확정): its latest transcript was found
+  /// confirmed, or the server reports how far a confirmed text of it has been
+  /// reflected. Confirmed is not reflected: a new conversation needs only a
+  /// confirmed record (#137).
+  bool get confirmed =>
+      textConfirmed ||
+      (reflection != null && reflection != ReflectionStatus.none) ||
+      (reflection == null && personalization == ReviewProfileState.reflected);
 
   /// `/uploaded` refused the speakers (`error_code: speaker_*`) and the record
   /// waits in `uploading` for the user to choose them. Not in progress: it
@@ -116,18 +145,26 @@ class RecordEntry {
       status == RecordStatus.uploading &&
       (errorCode?.startsWith('speaker_') ?? false);
 
-  bool get inProgress =>
-      !confirmed &&
+  /// The file is still being uploaded or processed, so the record cannot be
+  /// opened yet.
+  bool get locked =>
       !needsSpeakerCheck &&
       (status == RecordStatus.uploading ||
           status == RecordStatus.uploaded ||
-          status == RecordStatus.processing ||
-          (status == RecordStatus.ready &&
-              personalization == ReviewProfileState.processing));
+          status == RecordStatus.processing);
+
+  /// Something is still under way for this record: the upload and processing
+  /// ([locked]), or the reflection of its confirmed text (`pending`). The
+  /// records screens keep checking its state meanwhile.
+  bool get inProgress =>
+      locked ||
+      (status == RecordStatus.ready &&
+          personalization == ReviewProfileState.processing);
 
   RecordEntry copyWith({
     RecordStatus? status,
     bool? textConfirmed,
+    bool? draftPending,
     ReviewProfileState? personalization,
     DateTime? confirmedAt,
     String? errorCode,
@@ -140,6 +177,8 @@ class RecordEntry {
     sizeBytes: sizeBytes,
     durationSeconds: durationSeconds,
     textConfirmed: textConfirmed ?? this.textConfirmed,
+    draftPending: draftPending ?? this.draftPending,
+    reflection: reflection,
     personalization: personalization ?? this.personalization,
     confirmedAt: confirmedAt ?? this.confirmedAt,
     errorCode: errorCode ?? this.errorCode,
@@ -156,6 +195,13 @@ class RecordEntry {
     createdAt: DateTime.parse(json['created_at'] as String),
     sizeBytes: json['size_bytes'] as int?,
     errorCode: json['error_code'] as String?,
+    // Left out or unknown is read as the contract's default, `none`.
+    reflection: switch (json['reflection_status']) {
+      'pending' => ReflectionStatus.pending,
+      'reflected' => ReflectionStatus.reflected,
+      'failed' => ReflectionStatus.failed,
+      _ => ReflectionStatus.none,
+    },
     speakers:
         json.containsKey('target_speaker') ||
             json.containsKey('provider_speaker')
@@ -173,18 +219,18 @@ class RecordEntry {
           : kind == RecordKind.audio
           ? '전사 중'
           : '반영 중',
-    RecordStatus.uploaded || RecordStatus.processing =>
-      confirmed
-          ? '반영됨'
-          : kind == RecordKind.audio
-          ? '전사 중'
-          : '반영 중',
+    RecordStatus.uploaded ||
+    RecordStatus.processing => kind == RecordKind.audio ? '전사 중' : '반영 중',
+    // A newer draft asks for the user first, whatever an earlier confirmed
+    // revision has reached.
+    RecordStatus.ready when draftPending => '확인 필요',
     RecordStatus.ready => switch (personalization) {
       ReviewProfileState.reflected => '반영됨',
       ReviewProfileState.processing => '반영 중',
       ReviewProfileState.delayed => '반영 지연',
       ReviewProfileState.failed => '반영 실패',
-      _ => textConfirmed ? '반영됨' : '확인 필요',
+      // Confirmed, but the server reports no reflection under way.
+      _ => confirmed ? '확정됨' : '확인 필요',
     },
     RecordStatus.failed => '실패',
     RecordStatus.deleting => '삭제 중',
@@ -425,6 +471,10 @@ class RecordUpload {
       'provider_speaker': providerSpeaker!,
   };
 }
+
+/// A new id for one request the server deduplicates by id (a reflection
+/// request's `operation_id`); retries of the same request reuse it.
+String newOperationId() => _uuid();
 
 String _uuid() {
   final random = Random.secure();

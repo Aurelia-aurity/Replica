@@ -254,7 +254,10 @@ void main() {
       expect(await c.save(confirm: true), isTrue);
       expect(drafts, isEmpty);
       expect(c.confirmed, isTrue);
-      expect(c.value!.profile, ReviewProfileState.reflected);
+      // Confirmed is not reflected yet: the server reflects it afterwards.
+      expect(c.value!.profile, ReviewProfileState.processing);
+      expect(c.value!.record.confirmed, isTrue);
+      expect(c.value!.record.inProgress, isTrue);
     },
   );
   test(
@@ -312,7 +315,8 @@ void main() {
       await c.load();
       c.edit('  ');
       expect(c.canConfirm, isFalse);
-      expect(service.entry.withTextConfirmed().statusLabel, '반영됨');
+      // Confirmed, with no reflection reported: not shown as reflected.
+      expect(service.entry.withTextConfirmed().statusLabel, '확정됨');
     },
   );
   testWidgets(
@@ -451,6 +455,7 @@ void main() {
               'original_name': '합성.wav',
               'kind': 'audio',
               'status': 'ready',
+              'reflection_status': status == 'confirmed' ? 'pending' : 'none',
               'created_at': updated.toIso8601String(),
             }),
             200,
@@ -487,10 +492,11 @@ void main() {
           expect(confirms, 1);
         }
         expect(patches, 1);
-        // The current display rule treats confirmed storage as reflected.
+        // Confirmed is not reflected: the record's `reflection_status` says
+        // how far it is.
         expect(
           (await api.review('record')).profile,
-          ReviewProfileState.reflected,
+          ReviewProfileState.processing,
         );
       },
     );

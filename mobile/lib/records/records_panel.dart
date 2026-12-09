@@ -306,19 +306,28 @@ class _RecordsPanelState extends State<RecordsPanel> {
         ? aiAmberBackground
         : const Color(0xFFE2EEE9);
     final ready = entry.status == RecordStatus.ready;
-    final reflected = ready && entry.confirmed;
+    // Green only for what the server reports as reflected, not for a
+    // confirmed record still waiting for it.
+    final reflected =
+        ready &&
+        !entry.draftPending &&
+        entry.personalization == ReviewProfileState.reflected;
     final reflectFailed =
-        ready && entry.personalization == ReviewProfileState.failed;
+        ready &&
+        !entry.draftPending &&
+        entry.personalization == ReviewProfileState.failed;
     // Amber asks for attention: an unconfirmed transcript, or a stalled
     // reflection that the user may want to look at again.
     final needsAttention =
         entry.needsSpeakerCheck ||
         (ready &&
-            !reflected &&
-            !reflectFailed &&
-            ((!entry.textConfirmed &&
-                    entry.personalization == ReviewProfileState.unknown) ||
-                entry.personalization == ReviewProfileState.delayed));
+            (entry.draftPending ||
+                (!reflected &&
+                    !reflectFailed &&
+                    ((!entry.confirmed &&
+                            entry.personalization ==
+                                ReviewProfileState.unknown) ||
+                        entry.personalization == ReviewProfileState.delayed))));
     final badgeColor = failed || reflectFailed
         ? const Color(0xFFBF3328)
         : needsAttention
@@ -366,7 +375,9 @@ class _RecordsPanelState extends State<RecordsPanel> {
             ),
           );
     return InkWell(
-      onTap: entry.inProgress
+      // A record being reflected opens: only the upload and processing lock
+      // it.
+      onTap: entry.locked
           ? null
           : () async {
               await Navigator.of(context).push<void>(

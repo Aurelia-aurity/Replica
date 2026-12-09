@@ -320,7 +320,7 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
                         padding: EdgeInsets.only(top: 16),
                         child: Text(
                           _kind == RecordKind.text
-                              ? '반영됨 · 기록을 저장했어요.'
+                              ? '기록을 저장했어요. 반영 상태는 목록에서 확인해 주세요.'
                               : '기록을 저장했어요. 전사 상태는 목록에서 확인해 주세요.',
                           style: const TextStyle(
                             color: replicaGreen,

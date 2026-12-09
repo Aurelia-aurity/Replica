@@ -128,8 +128,8 @@ String? conversationTitle(
   return conversation.personaName;
 }
 
-/// Shown before a new conversation when the partner has no record the
-/// records tab shows as "반영됨" (#137).
+/// Shown before a new conversation when the partner has no confirmed record
+/// (#137). A confirmed record counts before the server has reflected it.
 const noConfirmedRecordNotice = '아직 확정 기록이 없어요. 기록을 올리거나 확인해주세요.';
 
 /// Shown when it could not be told whether the partner has such a record.

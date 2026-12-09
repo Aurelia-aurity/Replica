@@ -34,11 +34,17 @@ class _GateRecords extends PreviewRecordService {
   }
 }
 
-Map<String, Object?> _record(String id, String kind, String status) => {
+Map<String, Object?> _record(
+  String id,
+  String kind,
+  String status, {
+  String reflection = 'none',
+}) => {
   'id': id,
   'original_name': 'record-$id.${kind == 'text' ? 'txt' : 'm4a'}',
   'kind': kind,
   'status': status,
+  'reflection_status': reflection,
   'created_at': '2026-11-10T00:00:00Z',
 };
 
@@ -92,9 +98,32 @@ void main() {
       );
     }
 
-    test('a stored text record counts as confirmed', () async {
-      final service = await api([_record('t', 'text', 'uploaded')]);
+    test(
+      'a record being reflected counts as confirmed, without a lookup',
+      () async {
+        // Confirmed is enough for a new conversation: `pending` and `failed`
+        // count as much as `reflected` (#137).
+        for (final reflection in ['pending', 'reflected', 'failed']) {
+          final service = await api([
+            _record('t', 'text', 'ready', reflection: reflection),
+          ]);
+          expect(
+            await service.hasConfirmedRecord(),
+            isTrue,
+            reason: reflection,
+          );
+          expect(lookedUp, isEmpty);
+        }
+      },
+    );
+
+    test('a ready record without a reflection status is looked up', () async {
+      final service = await api(
+        [_record('t', 'text', 'ready')],
+        versions: {'t': _version('t', 'confirmed')},
+      );
       expect(await service.hasConfirmedRecord(), isTrue);
+      expect(lookedUp, ['t']);
     });
 
     test('an audio record counts once its transcript is confirmed', () async {
@@ -120,6 +149,8 @@ void main() {
         _record('f', 'audio', 'failed'),
         _record('p', 'audio', 'processing'),
         _record('u', 'text', 'uploading'),
+        // Still being processed: it can still fail.
+        _record('s', 'text', 'uploaded'),
         _record('d', 'text', 'deleting'),
       ]);
       expect(await service.hasConfirmedRecord(), isFalse);
@@ -140,7 +171,10 @@ void main() {
 
     test('another confirmed record settles an unchecked one', () async {
       final service = await api(
-        [_record('a', 'audio', 'ready'), _record('t', 'text', 'uploaded')],
+        [
+          _record('a', 'audio', 'ready'),
+          _record('t', 'text', 'ready', reflection: 'pending'),
+        ],
         versions: {'a': 500},
       );
       expect(await service.hasConfirmedRecord(), isTrue);
@@ -149,7 +183,7 @@ void main() {
     test('stops looking up once a record is confirmed', () async {
       final text = await api([
         _record('a', 'audio', 'ready'),
-        _record('t', 'text', 'uploaded'),
+        _record('t', 'text', 'ready', reflection: 'pending'),
       ]);
       expect(await text.hasConfirmedRecord(), isTrue);
       expect(lookedUp, isEmpty);

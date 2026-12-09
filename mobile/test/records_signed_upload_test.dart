@@ -94,6 +94,10 @@ class _Server {
   /// The server fails the record once its original is in Storage.
   var failAfterPut = false;
 
+  /// `/uploaded` processes the original and answers `200` with the record in
+  /// this status (`failed` carries `record_stt_failed`), if set.
+  String? processedAs;
+
   /// Marks the latest record as failed by the server.
   void markFailed() => _status[reservationIds.last] = 'failed';
 
@@ -299,6 +303,14 @@ class _Server {
       }
       final refused = checkSpeakers ? _speakerError(id) : null;
       if (refused != null) return _json(refused, 422);
+      final processed = processedAs;
+      if (processed != null) {
+        _status[id] = processed;
+        return _json({
+          ...recordJson(id, status: processed),
+          if (processed == 'failed') 'error_code': 'record_stt_failed',
+        }, 200);
+      }
       _status[id] = 'uploaded';
       return _json(recordJson(id, status: 'uploaded'), 200);
     }
@@ -1086,7 +1098,39 @@ void main() {
       expect(c.uploadError, contains('처리하지 못했어요'));
       expect(c.uploadRetryAllowed, isFalse);
       // Only the completion check ran; /uploaded was not called.
-      expect(server.calls.last, 'GET /records/{id}');
+      expect(server.calls, isNot(contains('POST /records/{id}/uploaded')));
+      // The list is read again and shows the record as failed.
+      expect(server.calls.last, 'GET /deletion-jobs');
+      expect(c.entries.single.status, RecordStatus.failed);
+    });
+
+    test('a 200 from /uploaded with a failed record is not saved', () async {
+      server.processedAs = 'failed';
+      final c = picked();
+      await c.send();
+      expect(c.uploadSucceeded, isFalse);
+      expect(c.uploadError, contains('처리하지 못했어요'));
+      // Sending the same file again would fail the same way.
+      expect(c.uploadRetryAllowed, isFalse);
+      expect(
+        server.calls.where((call) => call == 'POST /records/{id}/uploaded'),
+        hasLength(1),
+      );
+      expect(c.entries.single.status, RecordStatus.failed);
+      expect(c.entries.single.statusLabel, '실패');
+      // Leaving keeps the failed record for the user to look at or delete.
+      c.leaveUpload();
+      await pumpEventQueue();
+      expect(server.deletedIds, isEmpty);
+    });
+
+    test('a 200 from /uploaded still processing is saved', () async {
+      server.processedAs = 'processing';
+      final c = picked();
+      await c.send();
+      expect(c.uploadSucceeded, isTrue);
+      expect(c.uploadError, isNull);
+      expect(c.entries.single.locked, isTrue);
     });
 
     test('a record failed before it is reserved again is not saved', () async {
@@ -1100,8 +1144,13 @@ void main() {
       await c.send();
       expect(c.uploadSucceeded, isFalse);
       expect(c.uploadError, contains('처리하지 못했어요'));
-      // Not reserved again once the lookup shows it failed.
-      expect(server.calls, ['GET /records/{id}']);
+      // Not reserved again once the lookup shows it failed; the list is read
+      // again.
+      expect(server.calls, [
+        'GET /records/{id}',
+        'GET /records',
+        'GET /deletion-jobs',
+      ]);
     });
 
     test('a record that disappeared is not retried', () async {
@@ -1331,7 +1380,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('이미 다른 화자로 확정됐어요'), findsOneWidget);
-      expect(find.textContaining('반영됨 · 기록을 저장했어요'), findsNothing);
+      expect(find.textContaining('기록을 저장했어요'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

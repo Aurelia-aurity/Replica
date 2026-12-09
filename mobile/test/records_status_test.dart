@@ -107,12 +107,14 @@ void main() {
       };
       expect(labels, {
         ReviewProfileState.unknown: '확인 필요',
-        ReviewProfileState.available: '반영됨',
+        ReviewProfileState.available: '확정됨',
         ReviewProfileState.processing: '반영 중',
         ReviewProfileState.reflected: '반영됨',
         ReviewProfileState.delayed: '반영 지연',
         ReviewProfileState.failed: '반영 실패',
       });
+      // Confirmed with no reflection reported is not "반영됨".
+      expect(_ready('x', 'x', ReviewProfileState.unknown).statusLabel, '확정됨');
       expect(
         _ready('x', 'x', ReviewProfileState.processing).inProgress,
         isTrue,
@@ -121,6 +123,52 @@ void main() {
         _ready('x', 'x', ReviewProfileState.reflected).inProgress,
         isFalse,
       );
+    });
+
+    test('reflection_status of the record object sets the state', () {
+      RecordEntry parse(String status, [Object? reflection]) =>
+          RecordEntry.fromJson({
+            ...recordJson('r', status: status),
+            'reflection_status': ?reflection,
+          });
+      final expected = {
+        'pending': (ReviewProfileState.processing, '반영 중'),
+        'reflected': (ReviewProfileState.reflected, '반영됨'),
+        'failed': (ReviewProfileState.failed, '반영 실패'),
+      };
+      for (final MapEntry(key: value, value: (state, label))
+          in expected.entries) {
+        final entry = parse('ready', value);
+        expect(entry.personalization, state, reason: value);
+        expect(entry.statusLabel, label, reason: value);
+        // Each of them has a confirmed text: enough for a new conversation.
+        expect(entry.confirmed, isTrue, reason: value);
+        // A record being reflected opens, and is kept being checked.
+        expect(entry.locked, isFalse, reason: value);
+        expect(entry.inProgress, value == 'pending', reason: value);
+      }
+      for (final value in ['none', 'unexpected', null]) {
+        final entry = parse('ready', value);
+        expect(entry.reflection, ReflectionStatus.none, reason: '$value');
+        expect(entry.personalization, ReviewProfileState.unknown);
+        expect(entry.confirmed, isFalse);
+        expect(entry.statusLabel, '확인 필요');
+      }
+      // A record still being processed is locked, whatever it reports.
+      final processing = parse('uploaded', 'none');
+      expect(processing.locked, isTrue);
+      expect(processing.inProgress, isTrue);
+      expect(processing.statusLabel, '반영 중');
+    });
+
+    test('a newer draft asks for confirmation over a reflected revision', () {
+      final entry = RecordEntry.fromJson({
+        ...recordJson('r', status: 'ready'),
+        'reflection_status': 'reflected',
+      }).copyWith(draftPending: true);
+      expect(entry.statusLabel, '확인 필요');
+      // The earlier confirmed revision still counts for a new conversation.
+      expect(entry.confirmed, isTrue);
     });
   });
 
@@ -616,10 +664,9 @@ void main() {
         ),
       );
       await tester.pump(const Duration(milliseconds: 50));
-      for (final label in ['반영 중', '반영 지연', '반영 실패', '확인 필요']) {
+      for (final label in ['반영 중', '반영 지연', '반영 실패', '반영됨', '확정됨', '확인 필요']) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
-      expect(find.text('반영됨'), findsNWidgets(2));
       controller.stopPolling();
     });
   });
