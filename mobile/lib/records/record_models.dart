@@ -262,6 +262,12 @@ class RecordFile {
   };
 }
 
+/// 422 `AUDIO_RECORD_UNAVAILABLE` (`field: kind`, `retryable: false`) on
+/// `POST /records`: the server takes no audio records in this environment
+/// (production, PR #181 / #174). It makes no record and no signed upload, so
+/// the original never leaves the device.
+const audioRecordUnavailableCode = 'AUDIO_RECORD_UNAVAILABLE';
+
 class RecordPolicy {
   const RecordPolicy({
     required this.maxBytes,

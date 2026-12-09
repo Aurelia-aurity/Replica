@@ -123,6 +123,12 @@ class RecordController extends ChangeNotifier {
   String? uploadNotice;
   bool uploadRetryAllowed = true;
   bool uploadSucceeded = false;
+
+  /// The server refused an audio reservation with 422
+  /// `AUDIO_RECORD_UNAVAILABLE` (production takes no audio records). Kept
+  /// while this controller lives, so the upload screen stops offering audio
+  /// rather than letting every audio file be refused the same way.
+  bool audioUnavailable = false;
   RecordUpload? attempt;
   final retrying = <String>{};
   String? actionError;
@@ -295,7 +301,9 @@ class RecordController extends ChangeNotifier {
 
   void select(RecordFile file) {
     if (uploading || attempt != null) return;
-    selectionError = service.policy.validate(file);
+    selectionError = audioUnavailable && file.kind == RecordKind.audio
+        ? '지금은 음성 기록을 올릴 수 없어요. 텍스트 기록(.txt)을 골라 주세요.'
+        : service.policy.validate(file);
     selected = selectionError == null ? file : null;
     consent = false;
     uploadError = null;
@@ -472,6 +480,9 @@ class RecordController extends ChangeNotifier {
         _askSpeakersAgain(error);
       } else if (error is BackendFailure && _consentInFuture(error)) {
         _askConsentAgain();
+      } else if (error is BackendFailure &&
+          error.code == audioRecordUnavailableCode) {
+        _refuseAudio(latest);
       } else {
         uploadRetryAllowed = error is! BackendFailure || error.retryable;
         uploadError = _uploadMessage(error);
@@ -579,6 +590,30 @@ class RecordController extends ChangeNotifier {
     consent = false;
     uploadRetryAllowed = true;
     uploadError = '기기의 날짜·시간이 서버와 맞지 않아 올리지 못했어요. 휴대폰 설정에서 날짜와 시간을 자동으로 맞춘 뒤, 기록 이용 동의를 다시 체크하고 올려 주세요.';
+  }
+
+  /// 422 `AUDIO_RECORD_UNAVAILABLE`: the server takes no audio records, so a
+  /// text record is asked for instead and audio is no longer offered
+  /// ([audioUnavailable]).
+  ///
+  /// A first reservation refused this way made no record and sent nothing
+  /// ([RecordUpload.reservationRequested] is false again), so the attempt,
+  /// the audio file and its consent are dropped. When the same record had
+  /// been reserved before, that record may remain: the attempt is kept, as
+  /// for other refusals, so '새 파일로 시작' or leaving the screen deletes it.
+  void _refuseAudio(RecordUpload refused) {
+    audioUnavailable = true;
+    if (refused.reservationRequested) {
+      uploadRetryAllowed = false;
+      uploadError = '지금은 음성 기록을 올릴 수 없어요. ‘새 파일로 시작’을 누른 뒤 텍스트 기록(.txt)을 골라 올려 주세요. 올리던 임시 기록은 새 파일로 시작하거나 이 화면을 나가면 삭제를 요청해요.';
+      return;
+    }
+    attempt = null;
+    selected = null;
+    consent = false;
+    uploadRetryAllowed = true;
+    uploadError =
+        '지금은 음성 기록을 올릴 수 없어요. 음성 파일은 서버로 보내지 않았어요. 텍스트 기록(.txt)을 골라 올려 주세요.';
   }
 
   /// Shows the speakers the server found in the file so the user can choose

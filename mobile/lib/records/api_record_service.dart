@@ -652,15 +652,26 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       return;
     }
     upload.cancelToken.throwIfCancelled();
+    final firstReservation = !upload.reservationRequested;
     upload.reservationRequested = true;
-    final response = await _request(
-      'POST',
-      '/records',
-      body: upload.reservationJson(
-        personaId,
-        includeSpeakers: policy.sendSpeakerSelection,
-      ),
-    );
+    final http.Response response;
+    try {
+      response = await _request(
+        'POST',
+        '/records',
+        body: upload.reservationJson(
+          personaId,
+          includeSpeakers: policy.sendSpeakerSelection,
+        ),
+      );
+    } on BackendFailure catch (failure) {
+      // A first reservation refused this way made no record: there is
+      // nothing to look up or delete afterwards.
+      if (firstReservation && failure.code == audioRecordUnavailableCode) {
+        upload.reservationRequested = false;
+      }
+      rethrow;
+    }
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     final reserved = RecordEntry.fromJson(json);
     if (reserved.id != upload.id) throw StateError('Record ID mismatch');
