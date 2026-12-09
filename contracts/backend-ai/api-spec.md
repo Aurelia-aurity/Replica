@@ -144,13 +144,13 @@ persona는 SC-04에서 사용자가 선택한 화자이며 provider는 SC-04에�
 
 ## 기록 민감정보 마스킹
 
-기록 업로드 시 제공 동의를 받는다. 현재 기록을 저장하거나 검색용 청크를 저장·임베딩할 때는 마스킹하지 않는다. 마스킹은 AI 서버로 보내는 입력에만 적용하며, 기존 데이터는 재색인하지 않는다(#173은 `not planned`로 종료). 백엔드는 요청을 만들 때 analyze의 sources[].target_utterances와 개인화 대화의 evidence[].content를 마스킹한다. AI는 [전화번호], [주소], [계좌번호], [주민등록번호], [건강정보], [이름] 같은 대괄호 플레이스홀더를 그대로 유지하고 가려진 값을 추측·복원하거나 이런 민감정보 값을 생성하지 않는다.
+기록 업로드 시 제공 동의를 받는다. 현재 기록을 저장하거나 검색용 청크를 저장·임베딩할 때는 마스킹하지 않는다. 백엔드는 AI 서버로 보내는 입력에 마스킹을 적용한다. 이와 별도로 개인화 답변의 인용 근거는 `file_name`을 마스킹한 뒤 답변과 함께 저장하고 앱에 반환한다. 기존 데이터는 재색인하지 않는다(#173은 `not planned`로 종료). 백엔드는 요청을 만들 때 analyze의 sources[].target_utterances와 개인화 대화의 evidence[].content를 마스킹한다. AI는 [전화번호], [이메일], [주민등록번호], [계좌번호], [카드번호] 같은 대괄호 플레이스홀더를 그대로 유지하고 가려진 값을 추측·복원하거나 이런 민감정보 값을 생성하지 않는다.
 
-`history`는 사용자↔AI 대화 이력이다. 개인화 요청을 만들 때 `history[].user`와 `history[].assistant`에 아래 입력 마스킹을 적용한다.
+`history`는 사용자↔AI 대화 이력이다. 기본·개인화 요청을 만들 때 `history[].user`와 `history[].assistant`에 아래 입력 마스킹을 적용한다.
 
 ### AI 요청 입력 마스킹 (#74)
 
-백엔드의 텍스트·음성 대화에서 AI 개인화 요청을 조립할 때 적용한다. #137에서 두 요청 경로에 연결했다. AI 입력에만 적용하고 생성 출력은 마스킹하지 않는다.
+백엔드는 텍스트·음성 대화에서 AI 요청을 조립할 때 마스킹을 적용한다(#137). 기본 요청은 `message`, `history[].user`, `history[].assistant`를, 개인화 요청은 아래 대상 필드를 마스킹한다. AI가 생성한 답변 본문에는 이 마스킹을 적용하지 않는다.
 
 - **마스킹 대상 필드**: `message`, `history[].user`, `history[].assistant`, `evidence[].content`, `style_profile.content.speech_style.tone`, `style_profile.content.speech_style.address_terms`, `style_profile.content.speech_style.sentence_endings`, `style_profile.content.speech_style.frequent_expressions`, `style_profile.content.conversation_habits`, `style_profile.content.limitations`.
 - **마스킹 제외 필드**: `persona.display_name`과 `persona.provider_address`는 이름·호칭이므로 제외한다. `evidence`에서 `content` 외 필드(`chunk_id`, `record_id`, `text_version_id`, `speaker_role` 등)는 값을 바꾸지 않고 그대로 전달한다.
