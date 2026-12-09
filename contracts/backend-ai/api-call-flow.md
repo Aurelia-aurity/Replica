@@ -55,7 +55,7 @@ E4는 승인된 로컬 색인을 준비한 뒤 대상 발화별 분석과 이진
 
 임베딩을 위해 질문을 외부로 보내지 않는다. `read_persona_context`에는 모델 ID·리비전과 벡터만 전달하고, 인코더를 사용할 수 없거나 색인과 맞지 않으면 개인화 오류로 종료한다. 앱·생성 AI 요청과 응답의 JSON 형식은 그대로다.
 
-개인화 요청의 persona에는 display_name과 provider_address(미설정 시 null)를 넣는다. provider_address는 style_profile.content.speech_style.address_terms의 자동 추출 후보를 사용자가 확인·수정한 값이다. evidence는 저장·임베딩 전에 백엔드가 민감정보를 마스킹한 내용이며, 각 항목의 speaker_role은 persona·provider·other 중 하나다. AI는 persona 역할만 본인의 발화·사실 출처로 쓰고 provider·other 발화를 페르소나에게 귀속하지 않으며 마스킹 플레이스홀더를 유지한다. 세부 규칙과 미정인 history 마스킹 정책은 통합 명세를 따른다.
+개인화 요청의 persona에는 display_name과 provider_address(미설정 시 null)를 넣는다. provider_address는 style_profile.content.speech_style.address_terms의 자동 추출 후보를 사용자가 확인·수정한 값이다. 백엔드는 개인화 요청을 만들 때 `history[].user`와 `history[].assistant`를 모두 마스킹하고, evidence에서는 `evidence[].content`만 마스킹한다. 현재 기록을 저장하거나 검색용 청크를 저장·임베딩할 때는 마스킹하지 않는다. 백엔드는 AI 서버로 보내는 입력에 마스킹을 적용한다. 이와 별도로 개인화 답변의 인용 근거는 `file_name`을 마스킹한 뒤 답변과 함께 저장하고 앱에 반환한다. 기존 데이터는 재색인하지 않는다(#173은 `not planned`로 종료). 각 근거의 speaker_role은 persona·provider·other 중 하나다. AI는 persona 역할만 본인의 발화·사실 출처로 쓰고 provider·other 발화를 페르소나에게 귀속하지 않으며 마스킹 플레이스홀더를 유지한다. 세부 규칙은 통합 명세를 따른다.
 
 음성 대화도 STT 결과 텍스트를 같은 generate 요청의 message에 담는다. LLM이 적용한 말투로 생성한 응답 message를 백엔드가 TTS에 전달한다. 텍스트 세션의 음성 입력 버튼과 음성 대화 세션의 구분은 앱·백엔드 계약을 따른다. GPU에 음성 파일이나 TTS 자격증명을 보내지 않는다.
 
