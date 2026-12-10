@@ -13,6 +13,7 @@ from app.main import app
 
 RECORD = UUID(int=21)
 VERSION = UUID(int=22)
+PERSONA = UUID(int=23)
 TIME = datetime(2026, 11, 24, 2, 30, 5, 123456, tzinfo=timezone.utc)
 REVIEWED = {"X-Expected-Updated-At": TIME.isoformat()}
 
@@ -36,7 +37,8 @@ class ReviewStore:
     async def get_record(self, record_id: UUID) -> db.Row:
         if record_id != RECORD or not self.owner or self.status == "deleting":
             raise db.NotFoundError()
-        return {"status": self.status, "kind": self.record_kind, "source_format": self.source_format}
+        return {"status": self.status, "kind": self.record_kind, "source_format": self.source_format,
+                "persona_id": str(PERSONA)}
 
     async def get_text_version(self, text_version_id: UUID, *, include_content: bool = True) -> db.Row:
         if text_version_id != VERSION:

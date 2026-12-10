@@ -991,7 +991,7 @@ E3에서는 완료 요청 안에서 원본을 읽고 처리합니다. `200` 응�
 | 단계·이슈 | 고도화 1 · #113 |
 | 내부 호출 | 인증된 소유자로 `enqueue_personalization_job` 호출. HTTP 요청은 AI를 호출하지 않음. 서버에 `PROFILE_JOB_TIMEOUT_SECONDS`가 없으면 503 `ANALYSIS_UNAVAILABLE` |
 
-기록을 확정한 뒤 이 API로 분석을 접수합니다. 실패하거나 자료가 바뀌면 이 API에서 다시 요청할 수 있습니다. 색인이 실패한 기록(`reflection_status=failed`)도 이 API로 다시 요청하면 서버가 색인부터 다시 시작합니다. 색인·프로필의 세부 하위 상태는 #112에서 정합니다.
+서버에 `PROFILE_JOB_TIMEOUT_SECONDS`가 있으면 백엔드가 분석을 자동으로 접수합니다. 접수 시점은 `POST /records/{record_id}/uploaded`가 `ready` 또는 `failed`로 끝난 뒤와 `POST /text-versions/{text_version_id}/confirm`이 성공한 뒤입니다. 확정된 대화 상대 발화가 없거나 접수에 실패해도 두 API의 응답은 달라지지 않습니다. 자동 접수는 `operation_id` 없이 하므로 같은 자료에 작업이 이미 있으면 새로 만들지 않고, 실패·결과 불명 작업을 다시 실행하지 않습니다. 실패하거나 자료가 바뀌면 이 API에서 다시 요청할 수 있습니다. 색인이 실패한 기록(`reflection_status=failed`)도 이 API로 다시 요청하면 서버가 색인부터 다시 시작합니다. 색인·프로필의 세부 하위 상태는 #112에서 정합니다.
 
 ##### 요청 (JSON)
 
@@ -1384,7 +1384,7 @@ DB가 원인인 오류(`NOT_FOUND`, `CONFLICT`, `DB_UNAVAILABLE` 등)는 **DB �
 
 같은 `code`는 한 가지 문구만 씁니다. 2장·3장·DB 규격 문서의 `code`와 문구는 같고, 상황이 다르면 `code`를 나눕니다.
 
-AI·STT·TTS 단계의 시간 초과는 각 단계의 `code`(`AI_TIMEOUT`, `STT_FAILED`, `TTS_FAILED`)로 보냅니다. 전체 시간 초과 전용 코드는 두지 않고, 앱은 요청 종류별 자체 타임아웃(텍스트·TTS 180초, 음성 200초)으로 처리합니다. 백엔드의 AI 호출 대기 `LLM_TIMEOUT_SECONDS`는 AI HTTP 호출 한 단계에만 적용되는 값입니다(초깃값 60초 제안. 결정 기록은 [#133 코멘트](https://github.com/Aurelia-aurity/Replica/pull/133#issuecomment-7135002662)이고, 백엔드 담당 동의와 앱 담당의 범위 확인은 `contracts/backend-ai/api-spec.md`의 '시간 제한' 행에 적었으며 현재 head의 앱 재확인은 대기 중입니다). STT·TTS 단계, 요청 전체의 소요 시간, GPU 마감과는 별개이므로 텍스트 오류가 요청 시작 정확히 60초 뒤에 도착하거나 음성 요청 전체(STT→AI→TTS)가 200초 안에 끝난다는 보장은 아닙니다. 앱의 대기 시간(텍스트·TTS 180초, 음성 200초)은 이 값에서 계산한 것이 아니라 앱 요청 대기 기준이며, AI 호출 단계 기준으로는 앱의 대기 시간보다 짧습니다.
+AI·STT·TTS 단계의 시간 초과는 각 단계의 `code`(`AI_TIMEOUT`, `STT_FAILED`, `TTS_FAILED`)로 보냅니다. 전체 시간 초과 전용 코드는 두지 않고, 앱은 요청 종류별 자체 타임아웃(텍스트·TTS 180초, 음성 200초)으로 처리합니다. 백엔드의 AI 호출 대기 `LLM_TIMEOUT_SECONDS`는 AI HTTP 호출 한 단계에만 적용되는 값입니다(초깃값 15초. 결정 기록과 근거는 `contracts/backend-ai/api-spec.md`의 '시간 제한' 행에 있습니다). STT·TTS 단계, 요청 전체의 소요 시간, GPU 마감과는 별개이므로 텍스트 오류가 요청 시작 정확히 15초 뒤에 도착하거나 음성 요청 전체(STT→AI→TTS)가 200초 안에 끝난다는 보장은 아닙니다. 앱의 대기 시간(텍스트·TTS 180초, 음성 200초)은 이 값에서 계산한 것이 아니라 앱 요청 대기 기준이며, AI 호출 단계 기준으로는 앱의 대기 시간보다 짧습니다.
 
 오류 본문에는 SQL, 예외 원문, 토큰, 질문·답변 내용, 서버 키를 넣지 않습니다.
 

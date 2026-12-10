@@ -27,7 +27,7 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 - 개인화 검색은 아래 로컬 CPU 인코더를 설정해야 사용할 수 있습니다. 설정이 없거나 모델과 색인이 맞지 않으면 개인화 검색 오류를 반환합니다. 외부 임베딩 서비스나 0벡터로 대체하지 않습니다.
 - 검색 단계에서는 로컬 인코더만 질문 원문을 처리하며, DB 검색 RPC에는 질문 원문 대신 임베딩 벡터를 보냅니다.
 - 검증에는 가짜 DB·로컬 인코더와 `127.0.0.1` AI 스텁을 사용했습니다. 빈 임시 디렉터리에서 기존 테스트 환경의 Python으로 `-B -m pytest -q -p no:cacheprovider`와 `tests/test_persona_flow.py`, `tests/test_persona_llm.py`, `tests/test_chat_persona_readiness.py`의 절대 경로를 지정합니다.
-- `LLM_TIMEOUT_SECONDS=15`는 E2E용 백엔드 대기 설정입니다. 실제 AI의 `--deadline-seconds 10`은 별도 서버 설정이며 이 오프라인 검증에서는 실제 모델을 실행하지 않았습니다. 백엔드 기본값은 그대로입니다.
+- `LLM_TIMEOUT_SECONDS=15`는 백엔드 대기 초깃값입니다. 실제 AI의 `--deadline-seconds 10`은 별도 서버 설정이며 이 오프라인 검증에서는 실제 모델을 실행하지 않았습니다. 코드에는 기본값을 두지 않습니다.
 - 아직 개인화에 결속되지 않은 턴은 마지막 프로필 조회와 기본 답변 POST 사이에 프로필이 게시되면 마스킹된 기본 답변 요청을 보낼 수 있습니다. 이 요청이 성공하면 기본 답변을 저장해 앱에 돌려줍니다.
 - `check_persona_chat_turn`과 개인화 POST 사이에 스냅샷이 무효화되면, 방금 무효화된 스냅샷의 마스킹된 근거와 프로필이 한 번 전송될 수 있습니다. 이 POST의 수신처와 필드는 정상 요청과 같습니다. 마스킹된 질문·이력과 계약상 마스킹하지 않는 `display_name`·`provider_address`도 함께 전송됩니다. 이 경우 `finish_persona_chat_turn`은 답변 저장을 막습니다. 프로필 게시와 발송 승인을 같은 DB 잠금 아래에서 순서화하는 RPC는 DB 담당자의 후속 과제입니다.
 - 개인화 POST 직전에 이름과 호칭을 사용자 범위에서 다시 읽어 변경이 감지되면 전송을 막습니다. 마지막 조회 이후에 바뀐 값은 같은 발송 경합으로 한 번 전송될 수 있으며, 이름·호칭 변경만으로는 현재 DB의 저장 가드가 작동하지 않습니다.
@@ -198,7 +198,7 @@ AWS EC2 배포 시에는 외부 노출을 막기 위해 `-p 127.0.0.1:8000:8000`
 | `LLM_MODE` | mock | mock: 고정 응답, remote: 학교 GPU 서버 호출(실제 서버 통합 미검증) |
 | `LLM_SERVER_URL` | (없음) | `LLM_MODE=remote`일 때 필수. AI 서버 주소 |
 | `LLM_SERVER_TOKEN` | (없음) | AI 서버로 보내는 Bearer 토큰. AI 서버의 `REPLICA_SERVICE_TOKEN`과 같은 값 |
-| `LLM_TIMEOUT_SECONDS` | (없음) | `LLM_MODE=remote`일 때 필수(0보다 큼). 코드에 기본값은 두지 않으며 초깃값은 60초로 제안(결정 기록과 앱 확인 범위는 `contracts/backend-ai/api-spec.md`의 시간 제한 행). AI HTTP 호출 한 단계의 대기 기준이라 STT·TTS·요청 전체 시간·GPU 마감과 별개이고 만료돼도 GPU 작업은 중단되지 않음. STT·LLM 단계 stale 판정(요청 시 재확인)의 기준으로도 쓰이므로 올리면 고아 점유 복구도 늦어짐. 통합 후 `llm_ms`와 `llm_timeout`·`llm_deadline` 건수로 조정 |
+| `LLM_TIMEOUT_SECONDS` | (없음) | `LLM_MODE=remote`일 때 필수(0보다 큼). 코드에 기본값은 두지 않으며 초깃값은 15초(AI의 `--deadline-seconds 10`과 함께 사용. 결정 기록과 근거는 `contracts/backend-ai/api-spec.md`의 시간 제한 행). AI HTTP 호출 한 단계의 대기 기준이라 STT·TTS·요청 전체 시간·GPU 마감과 별개이고 만료돼도 GPU 작업은 중단되지 않음. STT·LLM 단계 stale 판정(요청 시 재확인)은 이 값에 30초를 더한 값을 기준으로 하며(`STT_PROVIDER=elevenlabs`이면 STT 대기시간+30초와 비교해 큰 쪽, 최소 30초), 올리면 고아 점유 복구도 늦어질 수 있음. 통합 후 `llm_ms`와 `llm_timeout`·`llm_deadline` 건수로 조정 |
 | `LLM_MODEL_NAME` | `Qwen/Qwen3-8B` | DB에 기록하는 답변 모델 라벨. 서비스 모델은 `Qwen/Qwen3-8B`입니다(2026-11-10 PM 결정, #107). 배포 때 GPU 서버의 `REPLICA_MODEL_ID`와 같은 값으로 맞춥니다 |
 | `STT_PROVIDER` | mock | mock 또는 STT 공급자 |
 | `TTS_PROVIDER` | mock | mock 또는 TTS 공급자 |
@@ -242,7 +242,7 @@ AI 서버의 `REPLICA_SERVICE_TOKEN`, 백엔드의 `LLM_SERVER_TOKEN`, 분석 �
 
 ## 말투 프로필 분석 작업자 (#137)
 
-`PROFILE_JOB_TIMEOUT_SECONDS`를 지정하면 분석 요청을 접수합니다. 기록 확정만으로 작업을 등록하지 않습니다. 별도 프로세스가 `PYTHONPATH=../ai/src python -m app.workers.run_personalization`으로 큐를 한 번 확인합니다. 동시에 여러 요청을 보내지 않도록 작업자를 직렬로 실행합니다.
+`PROFILE_JOB_TIMEOUT_SECONDS`를 지정하면 분석 요청을 접수합니다. 업로드 처리가 끝나거나 전사 초안을 확정하면 백엔드가 작업을 자동으로 접수합니다(#177). 지정하지 않으면 자동 접수와 수동 접수 모두 꺼집니다. 별도 프로세스가 `PYTHONPATH=../ai/src python -m app.workers.run_personalization`으로 큐를 한 번 확인합니다. 동시에 여러 요청을 보내지 않도록 작업자를 직렬로 실행합니다.
 
 작업자는 `PROFILE_SERVER_URL`(루프백), `PROFILE_SERVER_TOKEN`, `PROFILE_TOKENIZER_DIR`, `PROFILE_REQUEST_TIMEOUT_SECONDS`, 승인된 로컬 색인 모델 설정 및 Supabase 서비스 설정을 사용합니다. HTTP 대기 시간은 `PROFILE_WORKER_LEASE_SECONDS`보다 짧아야 합니다. `PROFILE_MAX_CALLS`는 작업당 발송 상한입니다. 작업자 토크나이저는 AI 서버에 설정한 모델 스냅샷과 같아야 합니다. 답변용 `LLM_SERVER_URL`과 별개입니다.
 
