@@ -7,8 +7,8 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 
 ## 현재 상태
 
-- 기록 음성 전사는 E3에서 모의 전사만 사용합니다. 채팅의 `STT_PROVIDER` 설정과 무관하며 전사 인터페이스에는 원본 파일명 대신 중립 이름을 전달합니다. 실제 기록 전사를 켜기 전에는 전송 직전 유효 동의·삭제 상태 재검사, 영속 작업 선점, 결과 불명 시 자동 재발송 금지, 파일 크기·음성 길이·응답 크기·비용 제한이 필요합니다.
-- **운영 배포 전 조건(이번에는 미구현):** 대용량 전사 목록 조회와 업로드 처리에 프로세스 단위 동시성 상한을 두고 병렬 부하를 검증합니다. 기록 STT는 별도 기본 비활성 설정·운영 환경의 모의 전사 차단, 사용자·기록별 호출량과 시간 한도, 다중 프로세스 중복 방지, 429 등 일시 오류의 재시도 정책이 필요합니다. 화자 분리가 없으면 통화 전체가 대화 상대 발화로 처리된다는 안내와 공급자 처리 약관·#74 마스킹 범위도 운영 전에 합의해야 합니다.
+- 기록 음성 전사는 E3에서 모의 전사만 사용합니다. 채팅의 `STT_PROVIDER` 설정과 무관하며 전사 인터페이스에는 원본 파일명 대신 중립 이름을 전달합니다. `APP_ENV=prod`에서는 모의 전사를 막으며, 음성 기록은 예약에서 422(`AUDIO_RECORD_UNAVAILABLE`)로 거절합니다. 실제 기록 전사를 켜기 전에는 전송 직전 유효 동의·삭제 상태 재검사, 영속 작업 선점, 결과 불명 시 자동 재발송 금지, 파일 크기·음성 길이·응답 크기·비용 제한이 필요합니다.
+- **운영 배포 전 조건(이번에는 미구현):** 대용량 전사 목록 조회와 업로드 처리에 프로세스 단위 동시성 상한을 두고 병렬 부하를 검증합니다. 기록 STT는 별도 기본 비활성 설정, 사용자·기록별 호출량과 시간 한도, 다중 프로세스 중복 방지, 429 등 일시 오류의 재시도 정책이 필요합니다. 화자 분리가 없으면 통화 전체가 대화 상대 발화로 처리된다는 안내와 공급자 처리 약관·#74 마스킹 범위도 운영 전에 합의해야 합니다.
 
 - **텍스트 대화 흐름(`/chat/text`)** 은 명세(`../contracts/app-backend`)의 로그인·DB 연동 형식으로 구현했습니다. 로그인한 사용자의
   대화방에 턴을 저장하고, AI를 한 번 호출하고, 결과를 저장합니다. 같은 `turn_id`로 다시 보내면 끝난 답변은 저장된 결과를 돌려줍니다.
@@ -28,7 +28,7 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 - 개인화 검색은 아래 로컬 CPU 인코더를 설정해야 사용할 수 있습니다. 설정이 없거나 모델과 색인이 맞지 않으면 개인화 검색 오류를 반환합니다. 외부 임베딩 서비스나 0벡터로 대체하지 않습니다.
 - 검색 단계에서는 로컬 인코더만 질문 원문을 처리하며, DB 검색 RPC에는 질문 원문 대신 임베딩 벡터를 보냅니다.
 - 검증에는 가짜 DB·로컬 인코더와 `127.0.0.1` AI 스텁을 사용했습니다. 빈 임시 디렉터리에서 기존 테스트 환경의 Python으로 `-B -m pytest -q -p no:cacheprovider`와 `tests/test_persona_flow.py`, `tests/test_persona_llm.py`, `tests/test_chat_persona_readiness.py`의 절대 경로를 지정합니다.
-- `LLM_TIMEOUT_SECONDS=15`는 E2E용 백엔드 대기 설정입니다. 실제 AI의 `--deadline-seconds 10`은 별도 서버 설정이며 이 오프라인 검증에서는 실제 모델을 실행하지 않았습니다. 백엔드 기본값은 그대로입니다.
+- `LLM_TIMEOUT_SECONDS=15`는 백엔드 대기 초깃값입니다. 실제 AI의 `--deadline-seconds 10`은 별도 서버 설정이며 이 오프라인 검증에서는 실제 모델을 실행하지 않았습니다. 코드에는 기본값을 두지 않습니다.
 - 아직 개인화에 결속되지 않은 턴은 마지막 프로필 조회와 기본 답변 POST 사이에 프로필이 게시되면 마스킹된 기본 답변 요청을 보낼 수 있습니다. 이 요청이 성공하면 기본 답변을 저장해 앱에 돌려줍니다.
 - `check_persona_chat_turn`과 개인화 POST 사이에 스냅샷이 무효화되면, 방금 무효화된 스냅샷의 마스킹된 근거와 프로필이 한 번 전송될 수 있습니다. 이 POST의 수신처와 필드는 정상 요청과 같습니다. 마스킹된 질문·이력과 계약상 마스킹하지 않는 `display_name`·`provider_address`도 함께 전송됩니다. 이 경우 `finish_persona_chat_turn`은 답변 저장을 막습니다. 프로필 게시와 발송 승인을 같은 DB 잠금 아래에서 순서화하는 RPC는 DB 담당자의 후속 과제입니다.
 - 개인화 POST 직전에 이름과 호칭을 사용자 범위에서 다시 읽어 변경이 감지되면 전송을 막습니다. 마지막 조회 이후에 바뀐 값은 같은 발송 경합으로 한 번 전송될 수 있으며, 이름·호칭 변경만으로는 현재 DB의 저장 가드가 작동하지 않습니다.
@@ -193,13 +193,13 @@ AWS EC2 배포 시에는 외부 노출을 막기 위해 `-p 127.0.0.1:8000:8000`
 
 | 이름 | 기본값 | 설명 |
 |---|---|---|
-| `APP_ENV` | local | local / dev / prod |
+| `APP_ENV` | local | local / dev / prod. prod에서는 음성 기록 예약을 거절(`AUDIO_RECORD_UNAVAILABLE`) |
 | `LOG_LEVEL` | INFO | 로그 레벨 |
 | `CORS_ORIGINS` | `["*"]` | 허용 출처 (JSON 배열). 배포 시 웹앱 도메인으로 제한 |
 | `LLM_MODE` | mock | mock: 고정 응답, remote: 학교 GPU 서버 호출(실제 서버 통합 미검증) |
 | `LLM_SERVER_URL` | (없음) | `LLM_MODE=remote`일 때 필수. AI 서버 주소 |
 | `LLM_SERVER_TOKEN` | (없음) | AI 서버로 보내는 Bearer 토큰. AI 서버의 `REPLICA_SERVICE_TOKEN`과 같은 값 |
-| `LLM_TIMEOUT_SECONDS` | (없음) | `LLM_MODE=remote`일 때 필수(0보다 큼). 코드에 기본값은 두지 않으며 초깃값은 60초로 제안(결정 기록과 앱 확인 범위는 `contracts/backend-ai/api-spec.md`의 시간 제한 행). AI HTTP 호출 한 단계의 대기 기준이라 STT·TTS·요청 전체 시간·GPU 마감과 별개이고 만료돼도 GPU 작업은 중단되지 않음. STT·LLM 단계 stale 판정(요청 시 재확인)의 기준으로도 쓰이므로 올리면 고아 점유 복구도 늦어짐. 통합 후 `llm_ms`와 `llm_timeout`·`llm_deadline` 건수로 조정 |
+| `LLM_TIMEOUT_SECONDS` | (없음) | `LLM_MODE=remote`일 때 필수(0보다 큼). 코드에 기본값은 두지 않으며 초깃값은 15초(AI의 `--deadline-seconds 10`과 함께 사용. 결정 기록과 근거는 `contracts/backend-ai/api-spec.md`의 시간 제한 행). AI HTTP 호출 한 단계의 대기 기준이라 STT·TTS·요청 전체 시간·GPU 마감과 별개이고 만료돼도 GPU 작업은 중단되지 않음. STT·LLM 단계 stale 판정(요청 시 재확인)은 이 값에 30초를 더한 값을 기준으로 하며(`STT_PROVIDER=elevenlabs`이면 STT 대기시간+30초와 비교해 큰 쪽, 최소 30초), 올리면 고아 점유 복구도 늦어질 수 있음. 통합 후 `llm_ms`와 `llm_timeout`·`llm_deadline` 건수로 조정 |
 | `LLM_MODEL_NAME` | `Qwen/Qwen3-8B` | DB에 기록하는 답변 모델 라벨. 서비스 모델은 `Qwen/Qwen3-8B`입니다(2026-11-10 PM 결정, #107). 배포 때 GPU 서버의 `REPLICA_MODEL_ID`와 같은 값으로 맞춥니다 |
 | `STT_PROVIDER` | mock | mock 또는 STT 공급자 |
 | `TTS_PROVIDER` | mock | mock 또는 TTS 공급자 |
@@ -211,6 +211,10 @@ AWS EC2 배포 시에는 외부 노출을 막기 위해 `-p 127.0.0.1:8000:8000`
 | `SUPABASE_DB_TIMEOUT_SECONDS` | 10 | DB 요청 제한 시간(초) |
 
 API 키 등 비밀 값은 `.env`에만 기록하고 커밋하지 않습니다.
+
+### 배포 때 확인 (AI 서비스 토큰)
+
+AI 서버의 `REPLICA_SERVICE_TOKEN`, 백엔드의 `LLM_SERVER_TOKEN`, 분석 작업자의 `PROFILE_SERVER_TOKEN`을 같은 값으로 설정합니다. 빠지면 대화는 `AI_UNAVAILABLE`이 되고 말투 분석도 실패합니다. `/readyz`는 토큰이 없어도 200이므로, 대화 생성과 말투 분석을 한 번씩 실행해 성공하는지 확인합니다.
 
 ## 검증 범위
 
@@ -239,7 +243,7 @@ API 키 등 비밀 값은 `.env`에만 기록하고 커밋하지 않습니다.
 
 ## 말투 프로필 분석 작업자 (#137)
 
-`PROFILE_JOB_TIMEOUT_SECONDS`를 지정하면 분석 요청을 접수합니다. 기록 확정만으로 작업을 등록하지 않습니다. 별도 프로세스가 `PYTHONPATH=../ai/src python -m app.workers.run_personalization`으로 큐를 한 번 확인합니다. 동시에 여러 요청을 보내지 않도록 작업자를 직렬로 실행합니다.
+`PROFILE_JOB_TIMEOUT_SECONDS`를 지정하면 분석 요청을 접수합니다. 업로드 처리가 끝나거나 전사 초안을 확정하면 백엔드가 작업을 자동으로 접수합니다(#177). 지정하지 않으면 자동 접수와 수동 접수 모두 꺼집니다. 별도 프로세스가 `PYTHONPATH=../ai/src python -m app.workers.run_personalization`으로 큐를 한 번 확인합니다. 동시에 여러 요청을 보내지 않도록 작업자를 직렬로 실행합니다.
 
 작업자는 `PROFILE_SERVER_URL`(루프백), `PROFILE_SERVER_TOKEN`, `PROFILE_TOKENIZER_DIR`, `PROFILE_REQUEST_TIMEOUT_SECONDS`, 승인된 로컬 색인 모델 설정 및 Supabase 서비스 설정을 사용합니다. HTTP 대기 시간은 `PROFILE_WORKER_LEASE_SECONDS`보다 짧아야 합니다. `PROFILE_MAX_CALLS`는 작업당 발송 상한입니다. 작업자 토크나이저는 AI 서버에 설정한 모델 스냅샷과 같아야 합니다. 답변용 `LLM_SERVER_URL`과 별개입니다.
 

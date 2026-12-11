@@ -7,9 +7,11 @@ from fastapi import APIRouter, Depends, Query, Response
 from app import db
 from app.clients.storage import StorageClient
 from app.core.auth import get_user_db
+from app.core.config import Settings, get_settings
 from app.core.storage import get_storage
 from app.schemas.record import RecordCreate, RecordList, RecordOut, RecordReserved, UploadedBody
 from app.services import records as service
+from app.services.analysis_trigger import request_analysis_after_confirm
 from app.services.deletion import account_write
 from app.services.record_processing import ProcessingDependencies, STTFactory, get_record_stt, process_uploaded
 
@@ -56,10 +58,14 @@ async def record_uploaded(
     user_db: db.UserDatabase = Depends(get_user_db),
     storage: StorageClient = Depends(get_storage),
     stt: STTFactory = Depends(get_record_stt),
+    settings: Settings = Depends(get_settings),
 ):
     async with account_write(user_db):
         row = await service.mark_uploaded(user_db, storage, record_id, body)
         row = await process_uploaded(user_db, row, ProcessingDependencies(storage, stt))
+    # 실패로 끝나도 접수한다: 기록 상태가 바뀌면 DB가 기존 프로필을 stale로 만들기 때문이다.
+    if row["status"] in ("ready", "failed"):
+        await request_analysis_after_confirm(user_db, row["persona_id"], settings)
     return await _public(row, user_db)
 
 

@@ -9,7 +9,7 @@ from typing import Final
 
 import baseline
 from inference import ContextLimitExceeded, Inference, Request
-from inference_service import Service, allow_service
+from inference_service import Service, allow_service, block_service
 from http_contract import FrameError, InferenceHTTPServer, InferenceHandler, read_body
 from baseline_contract import RAW_LIMIT, error_body, valid_id, parse_request, reject_json_constant
 import persona_contract
@@ -124,7 +124,7 @@ def main(argv=None) -> int:
             raise ValueError
         service_token = baseline.os.environ.get("REPLICA_SERVICE_TOKEN")
         if service_token is not None and not service_token.strip():
-            LOGGER.error("REPLICA_SERVICE_TOKEN must not be empty or whitespace-only; unset it to disable service auth")
+            LOGGER.error("REPLICA_SERVICE_TOKEN must not be empty or whitespace-only")
             return 1
         awq = args.mode == "profile-awq"
         if awq:
@@ -140,7 +140,7 @@ def main(argv=None) -> int:
                       if args.enable_profile_analysis else None)
         service = Service(
             deadline_seconds=args.deadline_seconds, profile_config=config,
-            auth=partial(allow_service, token=service_token),
+            auth=block_service if service_token is None else partial(allow_service, token=service_token),
         )
         baseline.os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
         baseline.os.environ["TQDM_DISABLE"] = "1"
@@ -156,7 +156,7 @@ def main(argv=None) -> int:
             service.initialize(AwqProfileEngine(Path(model_path)))
             service.ready.set()
         with (Server(args.port, service, profile_only=True) if awq else Server(args.port, service)) as server:
-            LOGGER.info("service_auth=%s", "disabled" if service_token is None else "enabled")
+            LOGGER.info("service_auth=%s", "blocked" if service_token is None else "enabled")
             if not awq:
                 service.start_loading(
                     lambda: Inference(settings, args.context_limit),

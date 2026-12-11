@@ -623,7 +623,7 @@ def test_stale_check_gives_tts_its_own_longer_cutoff(fake_db):
     asyncio.run(stages.refresh_if_stale(fake_db, turn))
 
     started_before, tts_started_before = fake_db.expire_calls[0]
-    stage_limit = get_settings().llm_timeout_seconds or stages.FALLBACK_STALE_SECONDS
+    stage_limit = stages.stage_stale_seconds(get_settings())
     assert (started_before - tts_started_before).total_seconds() == pytest.approx(
         stages.TTS_STALE_SECONDS - stage_limit, abs=2
     )

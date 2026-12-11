@@ -20,7 +20,7 @@ from app import db
 from app.clients.llm import MAX_HISTORY_PAIRS, MAX_TEXT_CHARS, LLMClient, PersonaLLM, to_history_pairs
 from app.clients.stt import STTClient
 from app.clients.tts import TTSClient
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.errors import CONFLICT_MESSAGE, INTERNAL_MESSAGE, MESSAGE_TOO_LONG_MESSAGE, AppError, from_database_error
 from app.db import UserDatabase
 from app.schemas.chat import ChatTurn
@@ -33,8 +33,10 @@ from app.services.turn_writes import record_failure
 
 logger = logging.getLogger(__name__)
 
-# 시간 제한 수치는 아직 합의 전이다. LLM_TIMEOUT_SECONDS가 없을 때(mock 모드)만 쓰는 임시 값.
+# STT·LLM 단계를 멈춘 것으로 보는 최소 시간. 설정값이 없는 mock 모드에서는 이 값을 쓴다.
 FALLBACK_STALE_SECONDS = 30.0
+# 외부 호출 대기시간 위에 더하는 여유(임시 값). 실행권을 잡은 뒤 호출 앞뒤의 DB 처리까지 단계 시간에 들어간다.
+STALE_MARGIN_SECONDS = 30.0
 
 # TTS 자동 재시도: 팀 회의 결정(앱은 응답을 최대 3분 기다리고, 그 안에 첫 시도 + 재시도 2번). 여유 시간은 임시 값이다.
 APP_WAIT_SECONDS = 180.0
@@ -46,6 +48,19 @@ TTS_STALE_SECONDS = APP_WAIT_SECONDS  # 진행 중인 TTS는 앱이 기다리는
 STT_FAILED_MESSAGE = "음성을 글자로 바꾸지 못했어요. 다시 시도해 주세요."
 EMPTY_TRANSCRIPT_MESSAGE = "음성을 인식하지 못했어요. 다시 말씀해 주세요."
 TTS_FAILED_MESSAGE = "음성 합성에 실패했어요. 답변 글은 그대로 볼 수 있으니, 잠시 후 다시 시도해 주세요."
+
+
+def stage_stale_seconds(settings: Settings) -> float:
+    """STT·LLM 단계를 멈춘 것으로 보는 시간. 호출 대기시간(타임아웃)보다 항상 길어야 한다.
+
+    DB 함수가 두 단계에 같은 기준을 쓰므로 더 오래 기다리는 쪽에 맞춘다.
+    """
+    waits = [FALLBACK_STALE_SECONDS]
+    if settings.llm_timeout_seconds is not None:
+        waits.append(settings.llm_timeout_seconds + STALE_MARGIN_SECONDS)
+    if settings.stt_provider == "elevenlabs":
+        waits.append(settings.elevenlabs_timeout_seconds + STALE_MARGIN_SECONDS)
+    return max(waits)
 
 
 def elapsed_ms(start: float) -> int:
@@ -83,7 +98,7 @@ def is_running(turn: dict) -> bool:
 async def refresh_if_stale(user_db: UserDatabase, turn: db.Row, expected: TurnKey | None = None) -> db.Row:
     """실행 중인 단계가 제한 시간을 넘겼으면 실패로 닫고 턴을 다시 읽는다. 제한 안이면 그대로 둔다.
 
-    STT·LLM은 LLM_TIMEOUT_SECONDS(없으면 30초), TTS는 앱 대기 시간(TTS_STALE_SECONDS)을 기준으로 한다.
+    STT·LLM은 stage_stale_seconds, TTS는 앱 대기 시간(TTS_STALE_SECONDS)을 기준으로 한다.
     TTS는 자동 재시도로 더 오래 걸릴 수 있기 때문이다. 이 호출은 어느 단계의 요청에서든 사용자의 모든 턴을
     대상으로 하므로 TTS 기준을 항상 함께 넘겨, 진행 중인 TTS가 다른 요청에 의해 닫히지 않게 한다.
     """
@@ -91,7 +106,7 @@ async def refresh_if_stale(user_db: UserDatabase, turn: db.Row, expected: TurnKe
     key.require(turn, "llm")
     if is_running(turn):
         key = TurnKey(key.id, turn["session_id"], key.turn_no)
-        seconds = get_settings().llm_timeout_seconds or FALLBACK_STALE_SECONDS
+        seconds = stage_stale_seconds(get_settings())
         now = datetime.now(timezone.utc)
         await user_db.expire_chat_stages(
             started_before=now - timedelta(seconds=seconds),
