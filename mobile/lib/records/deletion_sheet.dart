@@ -52,11 +52,11 @@ class _DeletionSheetState extends State<DeletionSheet> {
   void _onChange() {
     final interval = widget.autoCheck;
     if (interval == null) return;
-    final job = widget.controller.job;
-    if (job != null && job.running && !_watching) {
+    final checking = widget.controller.inProgress;
+    if (checking && !_watching) {
       _watching = true;
       widget.controller.watch(interval: interval);
-    } else if (job == null || !job.running) {
+    } else if (!checking) {
       _watching = false;
     }
   }
@@ -79,9 +79,15 @@ class _DeletionSheetState extends State<DeletionSheet> {
         final c = controller;
         final job = c.job;
         final failed = job?.failed ?? false;
+        // A job taken over shows the progress of the job that took it over.
+        final followed = c.followed;
+        final progress = followed ?? job;
+        final progressFailed = progress?.failed ?? false;
         final supported =
             job != null || !c.account || c.service.canDeleteAccount;
-        final needsConfirmation = c.account && job == null && supported;
+        // Asked for: the job, or that the server is finishing the account.
+        final requested = job != null || c.accountFinishing || c.complete;
+        final needsConfirmation = c.account && !requested && supported;
         // A system back closes the sheet exactly like the close button, so a
         // completed deletion still reports completion (and ends the session
         // of a deleted account) instead of returning null.
@@ -228,36 +234,64 @@ class _DeletionSheetState extends State<DeletionSheet> {
                                   '계정 전체 삭제는 아직 연결되지 않았어요. 현재 화면에서는 요청할 수 없어요.',
                                 ),
                               ),
-                            if (job != null) ...[
+                            if (requested) ...[
                               const SizedBox(height: 16),
                               Semantics(
                                 liveRegion: true,
                                 child: Text(
-                                  c.complete
-                                      ? (preview
-                                            ? '미리보기 자료 삭제를 완료했어요.'
-                                            : '삭제를 완료했어요.')
-                                      : failed
-                                      ? '일부 자료를 삭제하지 못했어요.'
-                                      : '삭제가 진행 중이에요. 아직 완료되지 않았어요.',
+                                  _headline(c, preview),
                                   style: TextStyle(
                                     fontWeight: FontWeight.w600,
-                                    color: failed
+                                    color: progressFailed
                                         ? const Color(0xFFB3261E)
                                         : replicaGreen,
                                   ),
                                 ),
                               ),
+                              if (_detail(c) case final detail?)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    detail,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      height: 1.6,
+                                    ),
+                                  ),
+                                ),
+                              if (c.resumed && !c.complete)
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    '이미 접수된 삭제 요청이 있어 그 진행 상황을 이어서 보여 드려요.',
+                                    style: TextStyle(fontSize: 13, height: 1.6),
+                                  ),
+                                ),
+                            ],
+                            if (progress != null) ...[
                               const SizedBox(height: 8),
-                              _steps(job, failed),
-                              if (!c.complete && job.remaining.isNotEmpty)
+                              if (followed != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    '${DeletionJob.requestLabel(c.parentType)} 진행 상황',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF68766F),
+                                    ),
+                                  ),
+                                ),
+                              _steps(progress, progressFailed),
+                              if (!c.complete && progress.remaining.isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 8),
                                   child: Text(
-                                    '남은 항목: ${job.remainingLabel}',
+                                    '남은 항목: ${progress.remainingLabel}',
                                     style: const TextStyle(height: 1.6),
                                   ),
                                 ),
+                            ],
+                            if (job != null) ...[
                               if (failed &&
                                   ((job.attemptCount ?? 0) > 1 ||
                                       job.lastErrorCode != null))
@@ -284,12 +318,12 @@ class _DeletionSheetState extends State<DeletionSheet> {
                                     style: TextStyle(fontSize: 12, height: 1.6),
                                   ),
                                 ),
-                              if (!c.complete)
-                                const Text(
-                                  '이미 접수된 삭제는 닫아도 취소되지 않아요.',
-                                  style: TextStyle(fontSize: 12, height: 1.6),
-                                ),
                             ],
+                            if (requested && !c.complete)
+                              const Text(
+                                '이미 접수된 삭제는 닫아도 취소되지 않아요.',
+                                style: TextStyle(fontSize: 12, height: 1.6),
+                              ),
                             if (c.error != null)
                               Padding(
                                 padding: const EdgeInsets.only(top: 12),
@@ -319,7 +353,7 @@ class _DeletionSheetState extends State<DeletionSheet> {
                             onPressed: c.busy
                                 ? null
                                 : () => _close(context, c.complete),
-                            child: Text(job == null ? '취소' : '닫기'),
+                            child: Text(requested ? '닫기' : '취소'),
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -346,7 +380,7 @@ class _DeletionSheetState extends State<DeletionSheet> {
                                   ? '확인 중…'
                                   : c.complete
                                   ? '완료'
-                                  : job == null
+                                  : !requested
                                   ? '삭제'
                                   : failed && c.service.canRetryDeletion
                                   ? '다시 시도'
@@ -364,6 +398,44 @@ class _DeletionSheetState extends State<DeletionSheet> {
         );
       },
     );
+  }
+
+  /// The state of the requested deletion, in one sentence.
+  static String _headline(RecordDeletionController c, bool preview) {
+    final job = c.job;
+    if (c.complete) return preview ? '미리보기 자료 삭제를 완료했어요.' : '삭제를 완료했어요.';
+    if (c.accountFinishing) return '계정 삭제를 마무리하는 중이에요. 아직 완료되지 않았어요.';
+    if (job == null) return '삭제 상태를 확인하지 못했어요.';
+    if (job.absorbed) {
+      return c.followed?.failed ?? false
+          ? '${DeletionJob.requestLabel(c.parentType)}에서 일부 자료를 삭제하지 못했어요.'
+          : '${DeletionJob.absorbedLabel(c.parentType)} · 함께 처리하고 있어요.';
+    }
+    if (job.failed) return '일부 자료를 삭제하지 못했어요.';
+    if (job.finishing) return '삭제를 마무리하는 중이에요. 아직 완료되지 않았어요.';
+    if (job.retryingAutomatically) {
+      return '일부 단계를 처리하지 못해 자동으로 다시 시도하는 중이에요.';
+    }
+    return '삭제가 진행 중이에요. 아직 완료되지 않았어요.';
+  }
+
+  /// What the user can expect next, where the headline needs it.
+  static String? _detail(RecordDeletionController c) {
+    final job = c.job;
+    if (c.complete) return null;
+    if (c.accountFinishing) {
+      return '로그인 정보는 이미 지워졌고, 서버가 남은 정리를 끝내는 중이에요. 잠시 후 다시 확인해요.';
+    }
+    if (job == null) return null;
+    if (job.absorbed) {
+      return c.followed?.failed ?? false
+          ? '이 기록만 따로 다시 시도하지 않아요. ${DeletionJob.requestLabel(c.parentType)}에서 남은 단계를 다시 시도하면 함께 지워져요.'
+          : '이 삭제는 더 큰 삭제 요청이 이어서 처리해요. 따로 다시 시도하지 않아도 돼요.';
+    }
+    if (job.finishing) {
+      return '이미 발급된 업로드 권한이 끝난 뒤 남은 파일이 없는지 한 번 더 확인해요. 최대 약 2시간 걸릴 수 있어요.';
+    }
+    return null;
   }
 
   /// Closes the sheet with [complete] and hands any later completion back to

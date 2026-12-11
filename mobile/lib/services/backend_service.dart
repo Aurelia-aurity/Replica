@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../auth/auth_service.dart';
 
 enum BackendFailureKind {
@@ -11,6 +13,19 @@ enum BackendFailureKind {
 /// App-only failure code (the server never sends it): the backend does not
 /// serve this API yet, such as the PR #117 proposals. Not worth retrying.
 const apiNotProvided = 'API_NOT_PROVIDED';
+
+/// 409 `ACCOUNT_DELETING`: the account's deletion was requested and has not
+/// completed (a failed one included), so no other write is accepted.
+const accountDeletingCode = 'ACCOUNT_DELETING';
+
+/// 401 `ACCOUNT_DELETED`: the account deletion job completed and the login is
+/// gone. The completion signal, not an expired session.
+const accountDeletedCode = 'ACCOUNT_DELETED';
+
+/// 401 `ACCOUNT_DELETION_INCOMPLETE`: the login is gone but the account
+/// deletion job has not completed. Not complete and not an expired session:
+/// the same token is used to check again.
+const accountDeletionIncompleteCode = 'ACCOUNT_DELETION_INCOMPLETE';
 
 /// Frontend error contract; no HTTP client or server implementation here.
 class BackendFailure implements Exception {
@@ -70,6 +85,10 @@ class BackendFailure implements Exception {
     apiNotProvided => '아직 준비 중인 기능이에요.',
     'INTERNAL_ERROR' => '서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.',
     'UNAUTHENTICATED' => '로그인이 필요하거나 만료되었어요. 다시 로그인해 주세요.',
+    accountDeletingCode =>
+      '계정 삭제가 진행 중이라 지금은 할 수 없어요. 설정의 계정 삭제에서 진행 상황을 확인해 주세요.',
+    accountDeletedCode => '계정 삭제를 완료했어요.',
+    accountDeletionIncompleteCode => '계정 삭제를 마무리하는 중이에요. 잠시 후 다시 확인해 주세요.',
     _ =>
       kind == BackendFailureKind.forbidden
           ? '이 대화에 접근할 수 없어요.'
@@ -81,11 +100,31 @@ class BackendFailure implements Exception {
   /// A future transport can translate the draft API envelope at this boundary.
   /// Raw server messages are deliberately not exposed to the UI.
   factory BackendFailure.fromResponse({required int statusCode, Object? body}) {
-    if (statusCode == 401) return const BackendFailure.unauthenticated();
+    final error = body is Map ? body['error'] : null;
+    if (statusCode == 401) {
+      final code = error is Map ? error['code'] : null;
+      // The account deletion signals come with 401 but are not an expired
+      // session: they are told apart before the general 401.
+      if (code == accountDeletedCode) {
+        return const BackendFailure(
+          BackendFailureKind.unauthenticated,
+          code: accountDeletedCode,
+          statusCode: 401,
+        );
+      }
+      if (code == accountDeletionIncompleteCode) {
+        return const BackendFailure(
+          BackendFailureKind.generic,
+          code: accountDeletionIncompleteCode,
+          retryable: true,
+          statusCode: 401,
+        );
+      }
+      return const BackendFailure.unauthenticated();
+    }
     if (statusCode == 403) {
       return const BackendFailure(BackendFailureKind.forbidden);
     }
-    final error = body is Map ? body['error'] : null;
     return BackendFailure(
       BackendFailureKind.generic,
       code: error is Map && error['code'] is String
@@ -111,6 +150,8 @@ class BackendFailure implements Exception {
 
 /// One coordinator per signed-in session. Runs an injected dummy/future request,
 /// invalidates on 401, and discards results after logout or account changes.
+/// 401 `ACCOUNT_DELETED` ends the session as a completed account deletion
+/// instead; 401 `ACCOUNT_DELETION_INCOMPLETE` keeps it (check again).
 /// It does not send requests, store data, refresh tokens, or retry operations.
 class BackendService {
   BackendService(this.auth) : _generation = auth.generation;
@@ -129,7 +170,15 @@ class BackendService {
       }
       return result;
     } on BackendFailure catch (failure) {
-      if (failure.kind == BackendFailureKind.unauthenticated) {
+      if (failure.code == accountDeletedCode) {
+        // The server completed this account's deletion: end the session as
+        // deleted (local data and stored login removed), not as expired.
+        unawaited(
+          auth
+              .completeAccountDeletion(requestGeneration: _generation)
+              .catchError((Object _) {}),
+        );
+      } else if (failure.kind == BackendFailureKind.unauthenticated) {
         auth.invalidateSession(requestGeneration: _generation);
       }
       rethrow;

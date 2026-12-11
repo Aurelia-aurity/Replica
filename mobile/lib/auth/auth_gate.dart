@@ -23,10 +23,8 @@ import 'preview_auth_service.dart';
 
 /// Records of one partner when no record service is injected. A real login
 /// talks to the backend records API with that login's HTTP [client]; a preview
-/// login keeps synthetic records. Without a partner ([personaId] null) only
-/// account deletion uses the service, and its request is not agreed yet
-/// (`DELETE /account`), so the preview service stays there and `AuthGate`
-/// keeps it from deleting a real account.
+/// login keeps synthetic records. Without a partner ([personaId] null) the
+/// service only deletes the account (`DELETE /account`) and follows its job.
 ///
 /// [client] and [baseUrl] are only read for a real login.
 RecordService defaultRecordService({
@@ -35,7 +33,7 @@ RecordService defaultRecordService({
   required http.Client Function() client,
   required Uri Function() baseUrl,
 }) {
-  if (auth.isPreview || personaId == null) return PreviewRecordService();
+  if (auth.isPreview) return PreviewRecordService();
   final httpClient = client();
   return ApiRecordService(
     client: httpClient,

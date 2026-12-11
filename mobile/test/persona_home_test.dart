@@ -545,8 +545,12 @@ void main() {
         (service.fileTransport as HttpRecordFileTransport).client,
         same(client),
       );
-      // No partner: only account deletion, which is not agreed yet.
-      expect(build(null), isA<PreviewRecordService>());
+      // No partner: the account scope, which deletes the account
+      // (`DELETE /account`) through the same backend.
+      final account = build(null);
+      expect(account, isA<ApiRecordService>());
+      expect((account as ApiRecordService).personaId, isNull);
+      expect(account.canDeleteAccount, isTrue);
     });
 
     test('a preview login never builds an HTTP client for records', () {
