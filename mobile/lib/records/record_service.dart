@@ -1,3 +1,4 @@
+import '../profile/style_profile_models.dart';
 import '../services/backend_service.dart';
 import 'record_deletion.dart';
 import 'record_models.dart';
@@ -52,12 +53,25 @@ abstract class RecordService
   RecordPolicy get policy;
   Future<List<RecordEntry>> list();
 
-  /// Whether the partner has a record the records tab shows as "반영됨"
-  /// ([RecordEntry.confirmed]); a new conversation needs one. Throws when
+  /// Whether the partner has a confirmed record ([RecordEntry.confirmed]); a
+  /// new conversation needs one (#137). It need not be reflected yet: the
+  /// check is confirmation, not `reflection_status: reflected`. Throws when
   /// that cannot be told ([RecordCheckIncomplete] or a failed request), so a
   /// failed check is never taken for "no records".
   Future<bool> hasConfirmedRecord() async =>
       (await list()).any((record) => record.confirmed);
+
+  /// Whether [requestReflection] can be used.
+  bool get canRequestReflection => false;
+
+  /// Asks the server to reflect the partner's confirmed records again after a
+  /// failed reflection (`reflection_status: failed`). It runs the partner's
+  /// analysis again, from the search index, so one request covers every
+  /// record of the partner. Returns the status of the analysis job the server
+  /// answered with. [operationId] is kept across retries of one request so a
+  /// lost answer never starts a second job.
+  Future<AnalysisStatus> requestReflection({required String operationId}) =>
+      throw UnsupportedError('Reflection request not connected');
 
   // Implementations reconcile ambiguous responses using upload.id before retry.
   // A successful step advances the stage; completed steps are never resent.
@@ -196,6 +210,7 @@ class PreviewRecordService extends RecordService {
       status: RecordStatus.ready,
       createdAt: entry.createdAt,
       sizeBytes: entry.sizeBytes,
+      confirmed: entry.kind == RecordKind.text,
     );
   }
 
@@ -357,6 +372,8 @@ class PreviewRecordService extends RecordService {
       upload.stage = stage;
       onStageChanged();
     }
+    // A text record is saved as it is, like the server's automatic first
+    // confirmation; the preview shows it as reflected (synthetic).
     _entries.putIfAbsent(
       upload.id,
       () => RecordEntry(
@@ -366,6 +383,7 @@ class PreviewRecordService extends RecordService {
         status: RecordStatus.ready,
         createdAt: upload.consentAt,
         sizeBytes: upload.file.sizeBytes,
+        confirmed: upload.file.kind == RecordKind.text,
       ),
     );
   }
@@ -417,6 +435,11 @@ class SessionRecordService extends RecordService {
   Future<List<RecordEntry>> list() => backend.run(delegate.list);
   @override
   Future<bool> hasConfirmedRecord() => backend.run(delegate.hasConfirmedRecord);
+  @override
+  bool get canRequestReflection => delegate.canRequestReflection;
+  @override
+  Future<AnalysisStatus> requestReflection({required String operationId}) =>
+      backend.run(() => delegate.requestReflection(operationId: operationId));
   @override
   Future<void> upload(RecordUpload upload, void Function() onStageChanged) =>
       backend.run(() => delegate.upload(upload, onStageChanged));

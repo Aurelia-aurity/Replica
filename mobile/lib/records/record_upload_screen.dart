@@ -74,6 +74,12 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
       final file = c.selected;
       final busy = c.uploading;
       final locked = c.attempt != null;
+      // Once the server takes no audio (`AUDIO_RECORD_UNAVAILABLE`), the
+      // screen moves to text, where its notice sends the user. An audio
+      // attempt still waiting for '새 파일로 시작' keeps it until then.
+      if (c.audioUnavailable && _kind == RecordKind.audio && !locked) {
+        _kind = RecordKind.text;
+      }
       final editable = !busy && !locked && !_picking;
       final analysis = c.analysis;
       return PopScope(
@@ -119,7 +125,11 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
                           Expanded(child: _kindCard(RecordKind.text, editable)),
                           const SizedBox(width: 12),
                           Expanded(
-                            child: _kindCard(RecordKind.audio, editable),
+                            child: _kindCard(
+                              RecordKind.audio,
+                              editable && !c.audioUnavailable,
+                              unavailable: c.audioUnavailable,
+                            ),
                           ),
                         ],
                       ),
@@ -320,7 +330,7 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
                         padding: EdgeInsets.only(top: 16),
                         child: Text(
                           _kind == RecordKind.text
-                              ? '반영됨 · 기록을 저장했어요.'
+                              ? '기록을 저장했어요. 반영 상태는 목록에서 확인해 주세요.'
                               : '기록을 저장했어요. 전사 상태는 목록에서 확인해 주세요.',
                           style: const TextStyle(
                             color: replicaGreen,
@@ -458,7 +468,10 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
     border: Border.all(color: replicaBorder),
     borderRadius: BorderRadius.circular(16),
   );
-  Widget _kindCard(RecordKind kind, bool enabled) {
+
+  /// [unavailable]: the server takes no records of this kind, said on the card
+  /// instead of its file types.
+  Widget _kindCard(RecordKind kind, bool enabled, {bool unavailable = false}) {
     final selected = kind == _kind;
     final audio = kind == RecordKind.audio;
     return Semantics(
@@ -483,7 +496,11 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
               children: [
                 Icon(
                   audio ? Icons.graphic_eq : Icons.description_outlined,
-                  color: audio ? aiAmber : replicaGreen,
+                  color: unavailable
+                      ? const Color(0xFF9AA59F)
+                      : audio
+                      ? aiAmber
+                      : replicaGreen,
                 ),
                 const SizedBox(height: 12),
                 Text(
@@ -495,7 +512,11 @@ class _RecordUploadScreenState extends State<RecordUploadScreen> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  audio ? '.wav .mp3 .m4a' : '카카오톡 내보내기, 일기 · .txt',
+                  unavailable
+                      ? '지금은 올릴 수 없어요'
+                      : audio
+                      ? '.wav .mp3 .m4a'
+                      : '카카오톡 내보내기, 일기 · .txt',
                   style: _muted,
                 ),
               ],

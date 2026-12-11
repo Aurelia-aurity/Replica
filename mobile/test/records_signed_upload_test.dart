@@ -94,6 +94,10 @@ class _Server {
   /// The server fails the record once its original is in Storage.
   var failAfterPut = false;
 
+  /// `/uploaded` processes the original and answers `200` with the record in
+  /// this status (`failed` carries `record_stt_failed`), if set.
+  String? processedAs;
+
   /// Marks the latest record as failed by the server.
   void markFailed() => _status[reservationIds.last] = 'failed';
 
@@ -299,6 +303,14 @@ class _Server {
       }
       final refused = checkSpeakers ? _speakerError(id) : null;
       if (refused != null) return _json(refused, 422);
+      final processed = processedAs;
+      if (processed != null) {
+        _status[id] = processed;
+        return _json({
+          ...recordJson(id, status: processed),
+          if (processed == 'failed') 'error_code': 'record_stt_failed',
+        }, 200);
+      }
       _status[id] = 'uploaded';
       return _json(recordJson(id, status: 'uploaded'), 200);
     }
@@ -1078,6 +1090,136 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    Map<String, Object?> audioRefused() =>
+        _error(audioRecordUnavailableCode, retryable: false, field: 'kind');
+
+    test('a refused audio record sends nothing and asks for text', () async {
+      server.refuseReservation = audioRefused();
+      final c = picked();
+      await c.send();
+      expect(c.uploadSucceeded, isFalse);
+      expect(c.uploadError, contains('음성 기록을 올릴 수 없어요'));
+      expect(c.uploadError, contains('음성 파일은 서버로 보내지 않았어요'));
+      expect(c.uploadError, contains('텍스트 기록'));
+      expect(c.audioUnavailable, isTrue);
+      // No record and no signed upload were made: the audio file and its
+      // consent are dropped, and nothing went to Storage.
+      expect(c.attempt, isNull);
+      expect(c.selected, isNull);
+      expect(c.consent, isFalse);
+      expect(server.calls, ['POST /records']);
+      expect(server.storageRequests, isEmpty);
+      // Nothing is left to look up or delete.
+      c.leaveUpload();
+      c.beginSelection();
+      await pumpEventQueue();
+      expect(server.calls, ['POST /records']);
+      expect(server.deletedIds, isEmpty);
+      // Audio is no longer taken here; a text file still is.
+      c.select(file('again.m4a'));
+      expect(c.selected, isNull);
+      expect(c.selectionError, contains('음성 기록을 올릴 수 없어요'));
+      c.select(file('synthetic.txt'));
+      expect(c.selected, isNotNull);
+      expect(c.selectionError, isNull);
+    });
+
+    test(
+      'an audio record refused when reserved again deletes the earlier one',
+      () async {
+        server.puts.addAll([_Put.forbidden, _Put.forbidden]);
+        final c = picked();
+        await c.send();
+        expect(c.uploadRetryAllowed, isTrue);
+        final id = c.attempt!.id;
+        server.refuseReservation = audioRefused();
+        await c.send();
+        expect(c.uploadSucceeded, isFalse);
+        expect(c.audioUnavailable, isTrue);
+        // The record reserved before may remain, so it is not said that
+        // nothing was sent, and the same record is not tried again.
+        expect(c.uploadError, contains('새 파일로 시작'));
+        expect(c.uploadError, isNot(contains('보내지 않았어요')));
+        expect(c.uploadRetryAllowed, isFalse);
+        expect(c.attempt?.id, id);
+        c.beginSelection();
+        await pumpEventQueue();
+        expect(server.deletedIds, [id]);
+      },
+    );
+
+    testWidgets('SC-04 stops offering audio once the server refuses it', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 2000);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      server.refuseReservation = audioRefused();
+      final c = RecordController(service());
+      addTearDown(c.dispose);
+      c.select(file('voice.m4a'));
+      c.setConsent(true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RecordUploadScreen(controller: c, picker: () async => null),
+        ),
+      );
+      await tester.runAsync(c.send);
+      await tester.pump();
+      expect(find.textContaining('음성 파일은 서버로 보내지 않았어요'), findsOneWidget);
+      expect(find.text('지금은 올릴 수 없어요'), findsOneWidget);
+      // The screen has moved to text, where the notice sends the user.
+      TextButton picker() =>
+          tester.widget<TextButton>(find.widgetWithText(TextButton, '파일 선택'));
+      expect(find.text('.txt'), findsOneWidget);
+      expect(picker().onPressed, isNotNull);
+      // The audio card no longer switches the kind.
+      await tester.tap(find.text('음성'));
+      await tester.pump();
+      expect(find.text('.txt'), findsOneWidget);
+      expect(find.text('.wav .mp3 .m4a'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'SC-04 keeps an audio attempt refused again until a new start',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(800, 2000);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        server.puts.addAll([_Put.forbidden, _Put.forbidden]);
+        final c = RecordController(service());
+        addTearDown(c.dispose);
+        c.select(file('voice.m4a'));
+        c.setConsent(true);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: RecordUploadScreen(controller: c, picker: () async => null),
+          ),
+        );
+        await tester.runAsync(c.send);
+        server.refuseReservation = audioRefused();
+        await tester.runAsync(c.send);
+        await tester.pump();
+        // The audio file still waits for its record to be removed.
+        expect(find.text('voice.m4a'), findsOneWidget);
+        expect(find.text('새 파일로 시작'), findsOneWidget);
+        await tester.tap(find.text('새 파일로 시작'));
+        await tester.runAsync(pumpEventQueue);
+        await tester.pump();
+        expect(find.text('.txt'), findsOneWidget);
+        expect(
+          tester
+              .widget<TextButton>(find.widgetWithText(TextButton, '파일 선택'))
+              .onPressed,
+          isNotNull,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     test('a record the server failed is not shown as saved', () async {
       server.failAfterPut = true;
       final c = picked();
@@ -1086,7 +1228,39 @@ void main() {
       expect(c.uploadError, contains('처리하지 못했어요'));
       expect(c.uploadRetryAllowed, isFalse);
       // Only the completion check ran; /uploaded was not called.
-      expect(server.calls.last, 'GET /records/{id}');
+      expect(server.calls, isNot(contains('POST /records/{id}/uploaded')));
+      // The list is read again and shows the record as failed.
+      expect(server.calls.last, 'GET /deletion-jobs');
+      expect(c.entries.single.status, RecordStatus.failed);
+    });
+
+    test('a 200 from /uploaded with a failed record is not saved', () async {
+      server.processedAs = 'failed';
+      final c = picked();
+      await c.send();
+      expect(c.uploadSucceeded, isFalse);
+      expect(c.uploadError, contains('처리하지 못했어요'));
+      // Sending the same file again would fail the same way.
+      expect(c.uploadRetryAllowed, isFalse);
+      expect(
+        server.calls.where((call) => call == 'POST /records/{id}/uploaded'),
+        hasLength(1),
+      );
+      expect(c.entries.single.status, RecordStatus.failed);
+      expect(c.entries.single.statusLabel, '실패');
+      // Leaving keeps the failed record for the user to look at or delete.
+      c.leaveUpload();
+      await pumpEventQueue();
+      expect(server.deletedIds, isEmpty);
+    });
+
+    test('a 200 from /uploaded still processing is saved', () async {
+      server.processedAs = 'processing';
+      final c = picked();
+      await c.send();
+      expect(c.uploadSucceeded, isTrue);
+      expect(c.uploadError, isNull);
+      expect(c.entries.single.locked, isTrue);
     });
 
     test('a record failed before it is reserved again is not saved', () async {
@@ -1100,8 +1274,13 @@ void main() {
       await c.send();
       expect(c.uploadSucceeded, isFalse);
       expect(c.uploadError, contains('처리하지 못했어요'));
-      // Not reserved again once the lookup shows it failed.
-      expect(server.calls, ['GET /records/{id}']);
+      // Not reserved again once the lookup shows it failed; the list is read
+      // again.
+      expect(server.calls, [
+        'GET /records/{id}',
+        'GET /records',
+        'GET /deletion-jobs',
+      ]);
     });
 
     test('a record that disappeared is not retried', () async {
@@ -1331,7 +1510,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('이미 다른 화자로 확정됐어요'), findsOneWidget);
-      expect(find.textContaining('반영됨 · 기록을 저장했어요'), findsNothing);
+      expect(find.textContaining('기록을 저장했어요'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

@@ -262,6 +262,16 @@ void main() {
       expect(check.error, contains('찾을 수 없어요'));
       expect(check.done, isFalse);
     });
+
+    test('a record the server could not process is not done', () async {
+      // `/uploaded` answered 200 with `status: failed` (read by the API).
+      service.answers.add(
+        const BackendFailure(BackendFailureKind.generic, code: 'RECORD_FAILED'),
+      );
+      await check.load();
+      expect(check.done, isFalse);
+      expect(check.error, contains('처리하지 못했어요'));
+    });
   });
 
   testWidgets('SC-03 shows 확인 필요 and continues with the server speakers', (
@@ -362,6 +372,54 @@ void main() {
       'target_speaker': '엄마',
       'provider_speaker': null,
     });
+  });
+
+  test('a 200 from /uploaded with a failed record is a failure', () async {
+    final auth = ApiTestAuth();
+    addTearDown(auth.dispose);
+    await auth.signIn('preview.a@example.com', PreviewAuthService.password);
+    late String answer;
+    final client = MockClient(
+      (request) async => http.Response(
+        answer,
+        200,
+        headers: {'content-type': 'application/json'},
+      ),
+    );
+    addTearDown(client.close);
+    final RecordService api = ApiRecordService(
+      client: client,
+      baseUrl: Uri.parse('https://api.invalid'),
+      auth: auth,
+      personaId: 'persona',
+      policy: const RecordPolicy(maxBytes: 1000, consentVersion: 'test'),
+      fileTransport: _NoTransfer(),
+    );
+    String record(String status) => jsonEncode({
+      'id': 'r1',
+      'original_name': 'kakao.txt',
+      'kind': 'text',
+      'status': status,
+      if (status == 'failed') 'error_code': 'record_invalid_text',
+      'created_at': '2026-11-27T00:00:00Z',
+    });
+    for (final (status, code) in [
+      ('failed', 'RECORD_FAILED'),
+      ('deleting', 'RECORD_DELETING'),
+    ]) {
+      answer = record(status);
+      await expectLater(
+        api.completeUpload('r1'),
+        throwsA(isA<BackendFailure>().having((f) => f.code, 'code', code)),
+        reason: status,
+      );
+    }
+    // Finished or still processing; a body without a readable status is left
+    // to the lookups that follow.
+    for (final body in [record('ready'), record('processing'), '', '[]']) {
+      answer = body;
+      await api.completeUpload('r1');
+    }
   });
 }
 

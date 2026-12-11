@@ -284,7 +284,7 @@ void main() {
       await tester.ensureVisible(button);
       await tester.tap(button);
       await tester.pumpAndSettle();
-      expect(find.text('반영됨 · 기록을 저장했어요.'), findsOneWidget);
+      expect(find.text('기록을 저장했어요. 반영 상태는 목록에서 확인해 주세요.'), findsOneWidget);
       await tester.tap(find.text('기록 목록 보기'));
       await tester.pumpAndSettle();
       expect(find.text('synthetic.txt'), findsOneWidget);

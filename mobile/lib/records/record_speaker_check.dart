@@ -176,6 +176,9 @@ class SpeakerCheckController extends ChangeNotifier {
   }
 
   String _message(BackendFailure failure) => switch (failure.code) {
+    // `/uploaded` answered 200 with a record it could not process.
+    'RECORD_FAILED' => '서버에서 이 기록을 처리하지 못했어요. 이 기록을 삭제하고 새로 올려 주세요.',
+    'RECORD_DELETING' => '이 기록은 삭제되고 있어요. 기록 목록에서 상태를 확인해 주세요.',
     'UPLOAD_MISSING' => '원본 파일이 서버에 없어요. 이 기록을 삭제하고 새로 올려 주세요.',
     'NOT_FOUND' => '기록을 찾을 수 없어요. 이미 삭제됐을 수 있어요. 기록 목록을 새로고침해 주세요.',
     'INVALID_INPUT' when failure.field == null =>

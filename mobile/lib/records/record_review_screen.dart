@@ -38,6 +38,7 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
   final text = TextEditingController();
   final _segmentText = TextEditingController();
   bool retrying = false;
+  bool _requestingReflection = false;
   bool _fullEdit = false;
   int? _editing;
   double? _drag;
@@ -189,8 +190,11 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
   Widget build(BuildContext context) {
     final review = c.value;
     final entry = review?.record ?? widget.entry;
-    final detail = c.confirmed || entry.textConfirmed || entry.confirmed;
-    final waiting = entry.inProgress;
+    // A text record never shows the confirm form; an audio one shows the
+    // detail once its latest transcript is confirmed.
+    final detail =
+        c.confirmed || entry.textConfirmed || entry.kind == RecordKind.text;
+    final waiting = entry.locked;
     final failed = entry.status == RecordStatus.failed;
     return PopScope(
       canPop: !c.busy,
@@ -883,9 +887,7 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
     final preview =
         version?.content.replaceAll('\n', ' ') ??
         '본문을 준비하고 있어요. 잠시 후 다시 확인해 주세요.';
-    final profile = entry.confirmed
-        ? ReviewProfileState.reflected
-        : review.profile;
+    final profile = review.profile;
     final status = switch (profile) {
       ReviewProfileState.reflected => '반영됨',
       ReviewProfileState.processing => '반영 중',
@@ -979,7 +981,7 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
         replicaGreen,
         widget.records.service.isPreview
             ? '반영됨 · 미리보기 합성 결과'
-            : '반영됨 · 기록을 저장했어요.',
+            : '반영됨 · 말투 프로필과 대화 검색에 이 기록이 쓰여요.',
       ),
       ReviewProfileState.processing => (
         Icons.autorenew,
@@ -994,7 +996,9 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
       ReviewProfileState.failed => (
         Icons.error_outline,
         const Color(0xFFB3261E),
-        '개인화 반영에 실패했어요.',
+        widget.records.service.canRequestReflection
+            ? '개인화 반영에 실패했어요. 다시 요청하면 이 대화 상대의 확정 기록 전체로 분석을 다시 시도해요.'
+            : '개인화 반영에 실패했어요.',
       ),
       ReviewProfileState.available => (
         Icons.info_outline,
@@ -1024,6 +1028,16 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
             ),
           ],
         ),
+        if (state == ReviewProfileState.failed &&
+            widget.records.service.canRequestReflection)
+          OutlinedButton.icon(
+            key: const ValueKey('reflection-request'),
+            onPressed: c.loading || _requestingReflection
+                ? null
+                : _requestReflection,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(_requestingReflection ? '요청하는 중…' : '다시 요청'),
+          ),
         TextButton(
           key: const ValueKey('profile-refresh'),
           onPressed: c.loading ? null : _load,
@@ -1031,5 +1045,19 @@ class _RecordReviewScreenState extends State<RecordReviewScreen>
         ),
       ],
     );
+  }
+
+  /// '다시 요청' on a failed reflection: asks for it again, then re-reads the
+  /// record, which keeps being checked while it is reflected again.
+  Future<void> _requestReflection() async {
+    if (_requestingReflection) return;
+    setState(() => _requestingReflection = true);
+    final message = await widget.records.requestReflection();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+    await c.load(quiet: true);
+    if (mounted) setState(() => _requestingReflection = false);
   }
 }

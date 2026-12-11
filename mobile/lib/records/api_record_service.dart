@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../auth/auth_service.dart';
+import '../profile/style_profile_models.dart';
 import '../services/backend_service.dart';
 import 'record_deletion.dart';
 import 'record_models.dart';
@@ -120,6 +121,29 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     return hook(this, id);
   }
 
+  @override
+  bool get canRequestReflection => personaId != null;
+
+  /// `POST /personas/{id}/style-profile/analysis` with a new `operation_id`:
+  /// a manual retry that the server accepts as a new job after a failure,
+  /// starting again from the search index (contract, '작업 식별과 재시도
+  /// 규칙'). 202 is a new job; 200 returns an existing one.
+  @override
+  Future<AnalysisStatus> requestReflection({
+    required String operationId,
+  }) async {
+    final response = await _request(
+      'POST',
+      '/personas/${Uri.encodeComponent(_persona)}/style-profile/analysis',
+      body: {'operation_id': operationId},
+    );
+    final json = jsonDecode(response.body);
+    if (json is! Map<String, dynamic>) {
+      throw const FormatException('Invalid analysis answer');
+    }
+    return ProfileAnalysis.fromJson(json).status;
+  }
+
   /// `POST /deletion-jobs/{job_id}/retry`: a `failed` job goes back to
   /// `pending` under the same ID (202). Any other job comes back unchanged
   /// (200), including one taken over by another job, so it is safe to resend.
@@ -191,12 +215,10 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       ..sort((a, b) => b.revision.compareTo(a.revision));
   }
 
+  /// Confirming is not reflecting: the record keeps the reflection the server
+  /// reported (`reflection_status`).
   RecordEntry _confirmed(RecordEntry record, DateTime confirmedAt) =>
-      record.copyWith(
-        textConfirmed: true,
-        confirmedAt: confirmedAt,
-        personalization: ReviewProfileState.reflected,
-      );
+      record.copyWith(textConfirmed: true, confirmedAt: confirmedAt);
 
   @override
   Future<RecordReview> review(String recordId) async {
@@ -205,24 +227,22 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       throw StateError('Record missing');
     }
     if (record.status != RecordStatus.ready) {
-      return RecordReview(record: record, profile: record.personalization);
+      return RecordReview(record: record);
     }
     final versions = await _versions(recordId);
     final latest = versions.isEmpty ? null : versions.first;
     if (latest == null || latest.status != 'confirmed') {
       return RecordReview(
-        record: record,
+        record: record.copyWith(
+          draftPending:
+              record.kind == RecordKind.audio && latest?.status == 'draft',
+        ),
         version: latest,
-        profile: record.personalization,
       );
     }
     final at = latest.confirmedAt ?? latest.updatedAt;
     final enriched = _confirmed(record, at);
-    return RecordReview(
-      record: enriched,
-      version: latest,
-      profile: enriched.personalization,
-    );
+    return RecordReview(record: enriched, version: latest);
   }
 
   @override
@@ -332,8 +352,9 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   Future<List<RecordEntry>> list() async =>
       _withConfirmation(await _listRecords());
 
-  /// Stops at the first confirmed record: a stored text record needs no
-  /// lookup, and ready records are looked up only until one is confirmed.
+  /// Stops at the first confirmed record. A record whose `reflection_status`
+  /// is past `none` has a confirmed text, reflected or not, so it needs no
+  /// lookup; other ready records are looked up only until one is confirmed.
   /// A lookup that failed leaves its record unconfirmed in [list]; here it
   /// means the answer is unknown unless another record is confirmed.
   @override
@@ -377,8 +398,9 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   }
 
   /// When [record]'s latest transcript was confirmed (null when it is not);
-  /// `checked` is false when the lookup failed.
-  Future<({DateTime? confirmedAt, bool checked})> _confirmation(
+  /// `draft` is true when the latest one is a draft, and `checked` is false
+  /// when the lookup failed.
+  Future<({DateTime? confirmedAt, bool draft, bool checked})> _confirmation(
     RecordEntry record,
   ) async {
     try {
@@ -388,6 +410,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
         confirmedAt: latest != null && latest.status == 'confirmed'
             ? latest.confirmedAt ?? latest.updatedAt
             : null,
+        draft: latest?.status == 'draft',
         checked: true,
       );
     } on BackendFailure catch (failure) {
@@ -395,7 +418,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     } on FormatException {
       // Leave this record unchecked.
     }
-    return (confirmedAt: null, checked: false);
+    return (confirmedAt: null, draft: false, checked: false);
   }
 
   /// Rechecks each ready record's latest transcript confirmation.
@@ -406,6 +429,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   /// the whole list.
   Future<List<RecordEntry>> _withConfirmation(List<RecordEntry> records) async {
     final confirmedAt = <String, DateTime>{};
+    final drafts = <String>{};
     final lookups = records
         .where((r) => r.status == RecordStatus.ready)
         .toList();
@@ -413,17 +437,22 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       await Future.wait([
         for (final record in lookups.skip(i).take(4))
           () async {
-            final at = (await _confirmation(record)).confirmedAt;
+            final found = await _confirmation(record);
+            final at = found.confirmedAt;
             if (at != null) confirmedAt[record.id] = at;
+            if (found.draft) drafts.add(record.id);
           }(),
       ]);
     }
-    if (confirmedAt.isEmpty) return records;
+    if (confirmedAt.isEmpty && drafts.isEmpty) return records;
     return [
       for (final record in records)
-        if (record.status == RecordStatus.ready &&
-            confirmedAt.containsKey(record.id))
-          _confirmed(record, confirmedAt[record.id]!)
+        if (record.status != RecordStatus.ready)
+          record
+        else if (confirmedAt[record.id] case final at?)
+          _confirmed(record, at)
+        else if (drafts.contains(record.id) && record.kind == RecordKind.audio)
+          record.copyWith(draftPending: true)
         else
           record,
     ];
@@ -619,15 +648,26 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       return;
     }
     upload.cancelToken.throwIfCancelled();
+    final firstReservation = !upload.reservationRequested;
     upload.reservationRequested = true;
-    final response = await _request(
-      'POST',
-      '/records',
-      body: upload.reservationJson(
-        _persona,
-        includeSpeakers: policy.sendSpeakerSelection,
-      ),
-    );
+    final http.Response response;
+    try {
+      response = await _request(
+        'POST',
+        '/records',
+        body: upload.reservationJson(
+          _persona,
+          includeSpeakers: policy.sendSpeakerSelection,
+        ),
+      );
+    } on BackendFailure catch (failure) {
+      // A first reservation refused this way made no record: there is
+      // nothing to look up or delete afterwards.
+      if (firstReservation && failure.code == audioRecordUnavailableCode) {
+        upload.reservationRequested = false;
+      }
+      rethrow;
+    }
     final json = jsonDecode(response.body) as Map<String, dynamic>;
     final reserved = RecordEntry.fromJson(json);
     if (reserved.id != upload.id) throw StateError('Record ID mismatch');
@@ -738,11 +778,29 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     String recordId, {
     Map<String, String?>? speakers,
   }) async {
-    await _request(
-      'POST',
-      '/records/$recordId/uploaded',
-      body: speakers == null || speakers.isEmpty ? null : speakers,
+    _checkProcessed(
+      await _request(
+        'POST',
+        '/records/$recordId/uploaded',
+        body: speakers == null || speakers.isEmpty ? null : speakers,
+      ),
     );
+  }
+
+  /// `/uploaded` processes the original within the request, so its `200`
+  /// can carry a record that failed (`status: failed`, for example
+  /// `record_stt_failed`): that is not a finished upload. A body without a
+  /// readable status is left to the record lookups that follow.
+  void _checkProcessed(http.Response response) {
+    Object? json;
+    try {
+      json = jsonDecode(response.body);
+    } on FormatException {
+      return;
+    }
+    final status = json is Map ? json['status'] : null;
+    if (status == RecordStatus.failed.name) throw _recordFailed;
+    if (status == RecordStatus.deleting.name) throw _recordDeleting;
   }
 
   /// `POST /records/{id}/uploaded`, with speakers chosen again if any.
@@ -753,10 +811,12 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   Future<void> _uploaded(RecordUpload upload) async {
     final body = upload.uploadedJson();
     try {
-      await _request(
-        'POST',
-        '/records/${upload.id}/uploaded',
-        body: body.isEmpty ? null : body,
+      _checkProcessed(
+        await _request(
+          'POST',
+          '/records/${upload.id}/uploaded',
+          body: body.isEmpty ? null : body,
+        ),
       );
     } on BackendFailure catch (failure) {
       if (isSpeakerFailure(failure)) {

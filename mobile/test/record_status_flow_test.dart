@@ -105,64 +105,76 @@ void main() {
     },
   );
 
-  testWidgets('reflecting and transcribing rows have no tap action', (
-    tester,
-  ) async {
-    final records = RecordController(PreviewRecordService());
-    addTearDown(records.dispose);
-    records.entries = [
-      for (final kind in RecordKind.values)
+  testWidgets(
+    'rows being processed have no tap action; a reflecting one opens',
+    (tester) async {
+      final records = RecordController(PreviewRecordService());
+      addTearDown(records.dispose);
+      records.entries = [
+        for (final kind in RecordKind.values)
+          RecordEntry(
+            id: kind.name,
+            name: '${kind.name}.file',
+            kind: kind,
+            status: RecordStatus.uploading,
+            createdAt: DateTime.utc(2026),
+          ),
         RecordEntry(
-          id: kind.name,
-          name: '${kind.name}.file',
-          kind: kind,
-          status: RecordStatus.uploading,
+          id: 'stt',
+          name: 'stt.m4a',
+          kind: RecordKind.audio,
+          status: RecordStatus.processing,
           createdAt: DateTime.utc(2026),
         ),
-      RecordEntry(
-        id: 'stt',
-        name: 'stt.m4a',
-        kind: RecordKind.audio,
-        status: RecordStatus.processing,
-        createdAt: DateTime.utc(2026),
-      ),
-      RecordEntry(
-        id: 'saving',
-        name: 'saving.m4a',
-        kind: RecordKind.audio,
-        status: RecordStatus.ready,
-        createdAt: DateTime.utc(2026),
-        personalization: ReviewProfileState.processing,
-      ),
-    ];
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: RecordsPanel(controller: records)),
-      ),
-    );
-    for (final entry in records.entries) {
-      final row = find
-          .ancestor(of: find.text(entry.name), matching: find.byType(InkWell))
-          .first;
-      expect(tester.widget<InkWell>(row).onTap, isNull);
-      await tester.tap(find.text(entry.name));
-      await tester.pump();
-      expect(find.text('전사 확인'), findsNothing);
-      expect(find.text('기록 상세'), findsNothing);
-    }
-    expect(find.text('반영 중'), findsNWidgets(2));
-    expect(find.text('전사 중'), findsNWidgets(2));
-  });
+        RecordEntry(
+          id: 'saving',
+          name: 'saving.m4a',
+          kind: RecordKind.audio,
+          status: RecordStatus.ready,
+          createdAt: DateTime.utc(2026),
+          textConfirmed: true,
+          personalization: ReviewProfileState.processing,
+        ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: RecordsPanel(controller: records)),
+        ),
+      );
+      InkWell row(RecordEntry entry) => tester.widget<InkWell>(
+        find
+            .ancestor(of: find.text(entry.name), matching: find.byType(InkWell))
+            .first,
+      );
+      for (final entry in records.entries.where((e) => e.locked)) {
+        expect(row(entry).onTap, isNull);
+        await tester.tap(find.text(entry.name));
+        await tester.pump();
+        expect(find.text('전사 확인'), findsNothing);
+        expect(find.text('기록 상세'), findsNothing);
+      }
+      // Confirmed and being reflected (`pending`): it opens, and the list keeps
+      // checking it.
+      final reflecting = records.entries.last;
+      expect(reflecting.locked, isFalse);
+      expect(reflecting.inProgress, isTrue);
+      expect(row(reflecting).onTap, isNotNull);
+      expect(find.text('반영 중'), findsNWidgets(2));
+      expect(find.text('전사 중'), findsNWidgets(2));
+    },
+  );
 
   for (final kind in RecordKind.values) {
     testWidgets(
-      'API $kind uses successful storage as the completion boundary',
+      'API $kind: a confirmed record is reflecting until the server reports it',
       (tester) async {
         final auth = ApiTestAuth();
         addTearDown(auth.dispose);
         await auth.signIn('preview.a@example.com', 'Replica123!');
-        var confirmed = false;
-        final status = kind == RecordKind.text ? 'uploaded' : 'ready';
+        // The server confirms a text record itself; an audio one waits for
+        // the user.
+        var confirmed = kind == RecordKind.text;
+        var reflection = confirmed ? 'pending' : 'none';
         final client = MockClient((request) async {
           expect(request.url.path.endsWith('style-profile'), isFalse);
           final record = {
@@ -170,7 +182,8 @@ void main() {
             'original_name':
                 'record.${kind == RecordKind.text ? 'txt' : 'm4a'}',
             'kind': kind.name,
-            'status': status,
+            'status': 'ready',
+            'reflection_status': reflection,
             'created_at': '2026-11-10T00:00:00Z',
           };
           if (request.url.path == '/records') {
@@ -195,6 +208,7 @@ void main() {
           };
           if (request.method == 'POST') {
             confirmed = true;
+            reflection = 'pending';
             return http.Response(
               jsonEncode({
                 ...version,
@@ -230,6 +244,13 @@ void main() {
         final records = RecordController(api);
         addTearDown(records.dispose);
         await records.refresh();
+        // Confirmed is not reflected: still checked, already enough for a new
+        // conversation.
+        expect(records.entries.single.statusLabel, '반영 중');
+        expect(records.entries.single.inProgress, isTrue);
+        expect(await api.hasConfirmedRecord(), isTrue);
+        reflection = 'reflected';
+        await records.refresh();
         expect(records.entries.single.statusLabel, '반영됨');
         expect(records.entries.single.inProgress, isFalse);
         await tester.pumpWidget(
@@ -240,7 +261,7 @@ void main() {
         await tester.tap(find.text(records.entries.single.name));
         await tester.pumpAndSettle();
         expect(find.text('기록 상세'), findsOneWidget);
-        expect(find.text('반영됨 · 기록을 저장했어요.'), findsOneWidget);
+        expect(find.text('반영됨 · 말투 프로필과 대화 검색에 이 기록이 쓰여요.'), findsOneWidget);
         expect(find.byKey(const ValueKey('transcript-confirm')), findsNothing);
         expect(find.textContaining('검색 색인 반영을 확인'), findsNothing);
       },
