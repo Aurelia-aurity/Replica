@@ -20,6 +20,9 @@ def test_profile_receipt_round_trip_and_hidden_owner(monkeypatch):
     class ScopedDB:
         user_id = owner
 
+        async def has_open_account_deletion(self):
+            return False
+
         async def _rpc(self, name, **args):
             if args["p_persona_id"] != persona:
                 raise NotFoundError()

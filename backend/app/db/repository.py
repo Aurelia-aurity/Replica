@@ -24,6 +24,10 @@ from .record_text_types import REVIEW_TEXT_COLUMNS, TEXT_VERSION_STATE_COLUMNS, 
 from .transport import Settings, Transport, UrllibTransport
 
 Row = dict[str, Any]
+DELETION_JOB_FIELDS = (
+    "id", "user_id", "target_type", "target_id", "status", "remaining_steps", "attempt_count",
+    "last_error_code", "created_at", "updated_at", "finished_at", "next_attempt_at", "auto_retry_count", "parent_job_id",
+)
 Identifier = UUID | str
 Stage = Literal["stt", "llm", "tts"]
 
@@ -174,11 +178,17 @@ class Database:
         upstream_code = data.get("code")
         code = upstream_code if isinstance(upstream_code, str) and re.fullmatch(r"[A-Z0-9]{5}|PGRST[0-9]{3}", upstream_code) else None
         if response.status == 401 or path == "/auth/v1/user" and response.status in (400, 403, 422):
+            # 토큰은 유효하지만 그 로그인 계정이 이미 없는 경우만 구별해 둔다(계정 삭제 완료 판정).
+            if path == "/auth/v1/user" and "user_not_found" in (data.get("error_code"), upstream_code):
+                raise AuthenticationError(code="user_not_found")
             raise AuthenticationError(code=code)
         # PostgREST returns SQLSTATE 55000 as HTTP 500. Classify known database
         # state/constraint errors first; they are not a network/service outage.
         if code == "P0002":
             raise NotFoundError(code=code)
+        if (path.startswith("/auth/v1/admin/users/") and response.status == 404
+                and (data.get("error_code") == "user_not_found" or upstream_code == "user_not_found")):
+            raise NotFoundError(code="user_not_found")
         if code in ("55000", "23505", "23503", "40001", "40P01"):
             raise ConflictError(code=code)
         if code in ("23514", "23502", "P1201", "P1202", "P1203") or code is not None and code.startswith("22"):
@@ -188,6 +198,22 @@ class Database:
         if response.status in (429, 502, 503, 504) or response.status >= 500:
             raise DatabaseUnavailableError(code=code, outcome_unknown=method != "GET")
         raise DatabaseError(code=code)
+
+    async def account_deletion_status(self, auth_user_id: Identifier) -> str | None:
+        """로그인 계정이 사라진 사용자의 가장 최근 계정 삭제 작업 상태. 작업이 없으면 None.
+
+        서버 키 조회라 `auth_user_id`는 Supabase Auth가 `user_not_found`로 답한 토큰의 `sub`만 넘긴다.
+        계정 작업의 `target_id`는 `user_id`가 비어도 남는다.
+        """
+        rows = _rows(await self._request("GET", "/rest/v1/deletion_jobs", server=True, params={
+            "select": "status", "target_type": "eq.account", "target_id": "eq." + _id(auth_user_id),
+            "order": "created_at.desc,id.desc", "limit": "1"}))
+        if not rows:
+            return None
+        status = rows[0].get("status")
+        if status not in ("pending", "running", "failed", "completed"):
+            raise DatabaseError(code="invalid_response")
+        return status
 
     async def for_user(self, access_token: str) -> UserDatabase:
         if (not isinstance(access_token, str) or not access_token or not access_token.isascii() or len(access_token) > 16384
@@ -649,17 +675,42 @@ class UserDatabase:
         return _rows(await self._rpc("search_record_chunks", p_persona_id=pid, p_embedding_model=model,
             p_query_embedding=vector, p_limit=limit, p_min_similarity=min_similarity))
 
+    def _deletion_response(self, data: Any) -> Row:
+        row = self._owned_one(data)
+        return {key: row[key] for key in DELETION_JOB_FIELDS if key in row}
+
+    async def register_record_upload(self, record_id: Identifier, *, expires_at: datetime) -> Row:
+        """Register a received Storage signature before returning it to the app."""
+        return self._owned_one(await self._rpc("register_record_upload", p_record_id=_id(record_id),
+            p_expires_at=_time(expires_at)))
+
     async def request_record_deletion(self, record_id: Identifier) -> Row:
         rid = _id(record_id)
         # Repeat calls must still reach the idempotent RPC after RLS hides the record.
         # The SQL function checks p_user_id itself and only queues deletion.
-        return self._owned_one(await self._rpc("request_record_deletion", p_record_id=rid))
+        return self._deletion_response(await self._rpc("request_record_deletion", p_record_id=rid))
+
+    async def request_persona_deletion(self, persona_id: Identifier) -> Row:
+        return self._deletion_response(await self._rpc("request_persona_deletion", p_persona_id=_id(persona_id)))
+
+    async def request_account_deletion(self) -> Row:
+        return self._deletion_response(await self._rpc("request_account_deletion"))
+
+    async def retry_deletion_job(self, job_id: Identifier) -> Row:
+        return self._deletion_response(await self._rpc("retry_deletion_job", p_job_id=_id(job_id)))
 
     async def get_deletion_job(self, job_id: Identifier) -> Row:
-        return await self._get("deletion_jobs", job_id)
+        return _one(await self._select("deletion_jobs", select=",".join(DELETION_JOB_FIELDS),
+            id="eq." + _id(job_id), limit="1"))
+
+    async def has_open_account_deletion(self) -> bool:
+        """Check the current user's open account deletion job."""
+        return bool(await self._select("deletion_jobs", select="user_id",
+            target_type="eq.account", status="neq.completed", limit="1"))
 
     async def list_deletion_jobs(self, *, limit: int = 50, offset: int = 0) -> list[Row]:
-        return await self._select("deletion_jobs", **_page(limit, offset), order="created_at.desc,id.desc")
+        return await self._select("deletion_jobs", select=",".join(DELETION_JOB_FIELDS),
+            **_page(limit, offset), order="created_at.desc,id.desc")
 
     async def confirm_record_text_v2(self, text_version_id: Identifier, *, source_format: str,
                                      units: Sequence[Mapping[str, Any]], speakers: Mapping[str, str | None]) -> Row:

@@ -5,12 +5,13 @@ from .errors import (
     NotFoundError, PermissionDeniedError, ValidationError,
 )
 from .repository import ChunkInput, Database, Row, UserDatabase
+from .deletion_worker import DeletionWorker
 from .transport import Settings
 from .http_errors import HttpDatabaseError, to_http_error
 from .public_rows import to_public_row
 
 __all__ = [
-    "Settings", "Database", "UserDatabase", "ChunkInput", "Row", "DatabaseError",
+    "Settings", "Database", "UserDatabase", "ChunkInput", "Row", "DatabaseError", "DeletionWorker",
     "ValidationError", "AuthenticationError", "NotFoundError", "ConflictError",
     "PermissionDeniedError", "DatabaseUnavailableError",
     "HttpDatabaseError", "to_http_error",

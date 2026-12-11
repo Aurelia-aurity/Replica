@@ -34,6 +34,9 @@ class ReviewStore:
             "user_id": "not-public", "source_units": [],
         }
 
+    async def has_open_account_deletion(self) -> bool:
+        return False
+
     async def get_record(self, record_id: UUID) -> db.Row:
         if record_id != RECORD or not self.owner or self.status == "deleting":
             raise db.NotFoundError()

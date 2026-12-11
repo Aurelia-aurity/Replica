@@ -14,6 +14,7 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
   대화방에 턴을 저장하고, AI를 한 번 호출하고, 결과를 저장합니다. 같은 `turn_id`로 다시 보내면 끝난 답변은 저장된 결과를 돌려줍니다.
 - 대화 상대(`/personas`)와 대화방 생성(`/sessions`)도 같은 방식으로 동작합니다.
 - 가짜 DB·가짜 AI로 시험했습니다. **실제 Supabase와 실제 AI 서버에는 아직 연결해 보지 않았습니다.**
+- **삭제**: `DELETE /records/{id}`·`/personas/{id}`·`/account`(202), `GET /deletion-jobs`, `GET /deletion-jobs/{id}`, `POST /deletion-jobs/{id}/retry`를 구현했습니다. 계정 삭제가 끝나기 전의 쓰기는 409 `ACCOUNT_DELETING`, 로그인 계정이 사라진 토큰은 삭제 작업 상태에 따라 401 `ACCOUNT_DELETED`·`ACCOUNT_DELETION_INCOMPLETE`입니다. 실제 삭제는 `DELETION_WORKER_ENABLED=true`일 때만 처리합니다(기본 꺼짐, 서버 키로 Storage·DB·Auth를 지우므로 개발 DB의 합성 자료로 먼저 확인). **배포 전에 DB에 #145의 SQL이 적용돼 있어야 합니다.** 적용 전에는 업로드 예약(`POST /records`)도 실패합니다. 실제 Supabase에서는 아직 확인하지 않았습니다.
 - **음성 대화 흐름(`/chat/voice`, `/chat/turns/{id}/tts`)** 도 같은 방식으로 구현했습니다(음성 → STT → LLM → TTS, 단계마다 DB 저장).
   STT·TTS는 기본이 **Mock**이고, `STT_PROVIDER`·`TTS_PROVIDER=elevenlabs`로 ElevenLabs(STT `scribe_v2`, TTS `eleven_flash_v2_5`, 한국어)를 쓸 수 있습니다. 설정은 `.env.example`을 따르며 API 키는 `.env`에만 둡니다. 실제 호출은 클라이언트 단위로만 확인했습니다(2026-12-03: 합성 문장 1건의 TTS→STT, 짧은 m4a 녹음 1건의 STT). 서버 API를 거친 음성 대화와 앱의 mp3 재생은 확인하지 않았습니다.
 - `/stt`, `/tts`는 개발 점검용이며 **기본이 꺼져 있습니다**(404). `DEV_SPEECH_ROUTES=true`로 켜도 `APP_ENV=prod`에서는 열리지 않고, `APP_ENV=dev`에서는 로그인(Bearer)이 필요하며, `APP_ENV=local`에서만 로그인 없이 Mock으로 동작합니다.
