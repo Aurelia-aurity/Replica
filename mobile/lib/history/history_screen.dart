@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../chat/ai_disclosure_sheet.dart';
 import '../chat/chat_screen.dart';
+import '../chat/partner_field.dart';
 import '../profile/persona_models.dart';
 import '../shared/conversation_widgets.dart';
 import 'conversation.dart';
@@ -11,13 +12,15 @@ import 'conversation_service.dart';
 
 /// [conversationName] is the partner name set in SC-13 ([conversationTitle]).
 /// There is no stand-in title: a conversation is only opened once its partner
-/// has a name.
+/// has a name. [onFixPartner] opens where a partner value the server refused
+/// is fixed; the title follows the name it reports.
 Future<void> openConversation(
   BuildContext context,
   ConversationService service,
   Conversation conversation, {
   bool? voice,
   required String conversationName,
+  PartnerFixer? onFixPartner,
 }) => Navigator.of(context).push<void>(
   MaterialPageRoute(
     builder: (_) => _ConversationRoute(
@@ -25,6 +28,7 @@ Future<void> openConversation(
       conversation: conversation,
       conversationName: conversationName,
       voice: voice ?? conversation.lastVoice,
+      onFixPartner: onFixPartner,
     ),
   ),
 );
@@ -35,12 +39,14 @@ class _ConversationRoute extends StatefulWidget {
     required this.conversation,
     required this.conversationName,
     required this.voice,
+    this.onFixPartner,
   });
 
   final ConversationService service;
   final Conversation conversation;
   final String conversationName;
   final bool voice;
+  final PartnerFixer? onFixPartner;
 
   @override
   State<_ConversationRoute> createState() => _ConversationRouteState();
@@ -49,14 +55,25 @@ class _ConversationRoute extends StatefulWidget {
 class _ConversationRouteState extends State<_ConversationRoute> {
   late final ConversationChatService _chat;
   late Conversation _conversation;
+  late String _conversationName;
   Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
     _conversation = widget.conversation;
+    _conversationName = widget.conversationName;
     _chat = ConversationChatService(widget.service, _conversation.id);
     _scheduleRefresh();
+  }
+
+  /// Opens where [field] of this conversation's partner is fixed, then shows
+  /// the partner's name as it is once that screen is closed.
+  Future<void> _fixPartner(PartnerField field) async {
+    final name = await widget.onFixPartner!(_conversation.personaId, field);
+    if (mounted && name != null && name != _conversationName) {
+      setState(() => _conversationName = name);
+    }
   }
 
   void _scheduleRefresh() {
@@ -94,7 +111,8 @@ class _ConversationRouteState extends State<_ConversationRoute> {
       service: _chat,
       // Chosen when the conversation was opened from the partners the app
       // holds, so a renamed partner keeps its new name after a refresh.
-      conversationName: widget.conversationName,
+      conversationName: _conversationName,
+      onFixPartner: widget.onFixPartner == null ? null : _fixPartner,
       initialVoiceMode: widget.voice,
       acknowledgedAt: conversation.acknowledgedAt,
       initialMessages: conversation.messages,
@@ -190,6 +208,7 @@ Future<void> startConversation(
   ConversationService service, {
   bool voice = false,
   required Persona persona,
+  PartnerFixer? onFixPartner,
 }) async {
   final acknowledgedAt = await showAiDisclosure(
     context,
@@ -213,6 +232,7 @@ Future<void> startConversation(
     conversation,
     voice: voice,
     conversationName: persona.label,
+    onFixPartner: onFixPartner,
   );
 }
 
@@ -227,9 +247,14 @@ class HistoryScreen extends StatefulWidget {
     this.onShowRecords,
     this.onGoHome,
     this.onRecordCheckFailed,
+    this.onFixPartner,
   });
   final ConversationService service;
   final Widget? bottomNavigationBar;
+
+  /// Opens where a partner value the server refused in a conversation is
+  /// fixed ([PartnerField]). Null shows only the notice naming the place.
+  final PartnerFixer? onFixPartner;
 
   /// Whether a partner has a confirmed record, asked before a new
   /// conversation ([checkRecordsBeforeChat]). Null skips the check (demo).
@@ -380,6 +405,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         widget.service,
         voice: voice,
         persona: persona,
+        onFixPartner: widget.onFixPartner,
       );
       if (mounted) await _load();
     } catch (_) {
@@ -409,6 +435,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         widget.service,
         latest,
         conversationName: name,
+        onFixPartner: widget.onFixPartner,
       );
       if (mounted) await _load();
     } catch (_) {

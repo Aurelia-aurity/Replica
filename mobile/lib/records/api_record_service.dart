@@ -41,24 +41,15 @@ abstract interface class RecordApiClient {
   });
 }
 
-/// Capabilities the 2026-10-13 draft does not define. Each stays disabled
-/// (and its button hidden or inert) until the app and backend agree on the
+/// Capabilities the contract does not define yet. Each stays disabled (and
+/// its button hidden or inert) until the app and backend agree on the
 /// request; the agreed request is then plugged in here, not guessed in the app.
 class RecordApiExtensions {
-  const RecordApiExtensions({
-    this.retryProcessing,
-    this.retryDeletion,
-    this.originalAudio,
-    this.deleteAccount,
-  });
+  const RecordApiExtensions({this.retryProcessing, this.originalAudio});
 
   /// Asks the server to run speech recognition again for a failed record.
   final Future<void> Function(RecordApiClient api, String recordId)?
   retryProcessing;
-
-  /// Resumes a failed deletion worker for the same job.
-  final Future<DeletionJob> Function(RecordApiClient api, DeletionJob job)?
-  retryDeletion;
 
   /// Resolves where the original audio of a record can be streamed from.
   final Future<RecordAudioSource> Function(
@@ -66,13 +57,12 @@ class RecordApiExtensions {
     String recordId,
   )?
   originalAudio;
-
-  /// Starts deletion of the whole account and returns its job.
-  final Future<DeletionJob> Function(RecordApiClient api)? deleteAccount;
 }
 
 /// Adapter for the app-backend records contract. `AuthGate` uses it for a
-/// partner's records after a real login; previews keep the synthetic service.
+/// partner's records after a real login, and without a partner ([personaId]
+/// null) for what belongs to the account alone: its deletion and deletion
+/// jobs. Previews keep the synthetic service.
 /// No invented file endpoint, bucket path, persona ID or server size limit.
 class ApiRecordService extends RecordService implements RecordApiClient {
   ApiRecordService({
@@ -95,7 +85,11 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   final http.Client client;
   final Uri baseUrl;
   final AuthService auth;
-  final String personaId;
+
+  /// The partner whose records this lists and uploads; null for the account
+  /// scope, which only deletes (the account, or records by ID) and reads
+  /// deletion jobs.
+  final String? personaId;
   final RecordApiExtensions extensions;
   @override
   final RecordPolicy policy;
@@ -106,9 +100,9 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   @override
   bool get canRetryProcessing => extensions.retryProcessing != null;
   @override
-  bool get canRetryDeletion => extensions.retryDeletion != null;
+  bool get canRetryDeletion => true;
   @override
-  bool get canDeleteAccount => extensions.deleteAccount != null;
+  bool get canDeleteAccount => true;
   @override
   bool get canPlayOriginal => extensions.originalAudio != null;
 
@@ -128,7 +122,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   }
 
   @override
-  bool get canRequestReflection => true;
+  bool get canRequestReflection => personaId != null;
 
   /// `POST /personas/{id}/style-profile/analysis` with a new `operation_id`:
   /// a manual retry that the server accepts as a new job after a failure,
@@ -140,7 +134,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
   }) async {
     final response = await _request(
       'POST',
-      '/personas/${Uri.encodeComponent(personaId)}/style-profile/analysis',
+      '/personas/${Uri.encodeComponent(_persona)}/style-profile/analysis',
       body: {'operation_id': operationId},
     );
     final json = jsonDecode(response.body);
@@ -150,19 +144,24 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     return ProfileAnalysis.fromJson(json).status;
   }
 
+  /// `POST /deletion-jobs/{job_id}/retry`: a `failed` job goes back to
+  /// `pending` under the same ID (202). Any other job comes back unchanged
+  /// (200), including one taken over by another job, so it is safe to resend.
   @override
-  Future<DeletionJob> retryDeletion(DeletionJob job) {
-    final hook = extensions.retryDeletion;
-    if (hook == null) throw UnsupportedError('Retry contract not agreed');
-    return hook(this, job);
-  }
+  Future<DeletionJob> retryDeletion(DeletionJob job) async =>
+      _job(await _request('POST', '/deletion-jobs/${job.id}/retry'));
 
+  /// `DELETE /account`: 202 with the account deletion job. Sent again, it
+  /// returns the same job while it is open (also `failed`), unchanged.
   @override
-  Future<DeletionJob> deleteAccount() {
-    final hook = extensions.deleteAccount;
-    if (hook == null) throw UnsupportedError('Account deletion not agreed');
-    return hook(this);
-  }
+  Future<DeletionJob> deleteAccount() async =>
+      _job(await _request('DELETE', '/account'));
+
+  static DeletionJob _job(http.Response response) =>
+      DeletionJob.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+
+  String get _persona =>
+      personaId ?? (throw StateError('No partner for this request'));
 
   @override
   Future<RecordAudioSource> originalAudio(String recordId) {
@@ -171,17 +170,14 @@ class ApiRecordService extends RecordService implements RecordApiClient {
     return hook(this, recordId);
   }
 
+  /// `DELETE /records/{record_id}`: 202 with the deletion job. Sent again
+  /// for a record whose deletion is open, it returns that same job.
   @override
   Future<DeletionJob> deleteRecord(String recordId) async =>
-      DeletionJob.fromJson(
-        jsonDecode((await _request('DELETE', '/records/$recordId')).body)
-            as Map<String, dynamic>,
-      );
+      _job(await _request('DELETE', '/records/$recordId'));
   @override
-  Future<DeletionJob> deletionJob(String jobId) async => DeletionJob.fromJson(
-    jsonDecode((await _request('GET', '/deletion-jobs/$jobId')).body)
-        as Map<String, dynamic>,
-  );
+  Future<DeletionJob> deletionJob(String jobId) async =>
+      _job(await _request('GET', '/deletion-jobs/$jobId'));
   @override
   Future<List<DeletionJob>> deletionJobs() async {
     final jobs = <String, DeletionJob>{};
@@ -388,7 +384,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
       final response = await _request(
         'GET',
         '/records',
-        query: {'persona_id': personaId, 'limit': '100', 'offset': '$offset'},
+        query: {'persona_id': _persona, 'limit': '100', 'offset': '$offset'},
       );
       final page = jsonDecode(response.body) as Map<String, dynamic>;
       final items = page['items'] as List;
@@ -660,7 +656,7 @@ class ApiRecordService extends RecordService implements RecordApiClient {
         'POST',
         '/records',
         body: upload.reservationJson(
-          personaId,
+          _persona,
           includeSpeakers: policy.sendSpeakerSelection,
         ),
       );

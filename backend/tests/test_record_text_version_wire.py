@@ -52,6 +52,8 @@ def test_confirmed_txt_is_returned_whole_through_db_transport(
             match url.path:
                 case "/auth/v1/user":
                     payload = {"id": USER_ID, "role": "authenticated", "is_anonymous": False}
+                case "/rest/v1/deletion_jobs":
+                    payload = []
                 case "/rest/v1/records":
                     payload = [{"id": RECORD_ID, "user_id": USER_ID, "status": "ready"}]
                 case "/rest/v1/record_text_versions":

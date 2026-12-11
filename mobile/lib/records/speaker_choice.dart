@@ -3,6 +3,15 @@ import 'package:flutter/material.dart';
 import '../shared/conversation_widgets.dart';
 import 'text_analysis.dart';
 
+/// Under the speakers of a conversation with two or more people: what
+/// happens to the others' messages and their personal information. The
+/// record is stored as it is; only what the server sends to the AI is
+/// masked, by format (phone, email, resident registration, account and card
+/// numbers), so names and addresses stay and some numbers can be missed
+/// (#74, #179).
+const speakerPrivacyNotice =
+    '고르지 않은 사람의 메시지는 문맥으로만 써요. 기록은 그대로 저장되고, AI에 보낼 때만 전화번호·계좌번호 같은 번호와 이메일을 가려요. 이름·주소는 가리지 않고 빠지는 번호도 있을 수 있으니, 필요하면 올리기 전에 직접 지워 주세요.';
+
 /// SC-04 speaker choice: whose speech to learn and who provided the file.
 ///
 /// Shared by the upload screen and the speaker check of a record waiting
@@ -78,10 +87,7 @@ List<Widget> speakerChoiceSections({
         ),
       )
     else
-      const Text(
-        '고르지 않은 사람의 메시지는 문맥으로만 쓰고, 다른 사람의 개인 정보는 저장 전에 가려요.',
-        style: speakerMutedText,
-      ),
+      const Text(speakerPrivacyNotice, style: speakerMutedText),
     const SizedBox(height: 24),
     group(
       title: '이 기록을 제공한 사람은 누구인가요?',

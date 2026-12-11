@@ -116,15 +116,24 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | `content` | str | 공백이 아닌 문자열 |
 | `embedding` | Sequence[float] | 유한한 숫자로 된 비영 벡터. 차원이 섞이면 거부 |
 
-### 삭제 함수 (이슈 #11)
+### 삭제 함수 (이슈 #123)
 
 | 함수 | 인자 (`*` 뒤는 이름을 지정해 호출) | 반환 | 동작·제약 |
 |---|---|---|---|
-| `request_record_deletion` | `record_id: UUID` | `Row` | 삭제 작업을 만들거나 재사용하고 기록을 즉시 `deleting`으로 전환. **실제 파일 삭제 완료가 아님**. 현재 구현은 기록 행을 먼저 조회해 없으면 `P0002`로 끝내므로, 응답을 잃은 뒤 행이 먼저 지워진 같은 요청을 202로 돌려주지 못합니다. 구현 후속에서 '검증된 소유자와 대상이 일치하는 열린 작업'을 먼저 조회해 있으면 기록 행 유무와 관계없이 그 작업을 변경 없이 돌려주고, 행도 열린 작업도 없거나 남의 대상이면 `P0002`가 되도록 보완합니다(제안) |
+| `request_record_deletion` | `record_id: UUID` | `Row` | 삭제 작업을 만들거나 재사용하고 기록을 즉시 `deleting`으로 전환. **실제 파일 삭제 완료가 아님** |
+| `register_record_upload` | `record_id: UUID`, `*`, `expires_at: datetime` | `Row` | Storage가 돌려준 서명의 실제 만료 시각을 앱에 주소를 보내기 전에 등록 |
+| `request_persona_deletion` | `persona_id: UUID` | `Row` | 대화 상대의 기록과 열린 하위 삭제 작업을 하나로 묶어 삭제 요청 |
+| `request_account_deletion` | 없음 | `Row` | 검증된 사용자 전체의 앱 데이터 및 Auth 삭제 요청 |
+| `retry_deletion_job` | `job_id: UUID` | `Row` | 같은 사용자의 실패 작업을 재개. 상위에 흡수된 작업은 변경 없이 반환 |
 | `get_deletion_job` | `job_id: UUID` | `Row` |  |
+| `has_open_account_deletion` | 없음 | `bool` | 현재 사용자의 계정 삭제 작업 중 `completed`가 아닌 작업이 있는지 조회. 다른 종류의 작업과 생성 순서에 영향받지 않음 |
 | `list_deletion_jobs` | `*`, `limit: int = 50`, `offset: int = 0` | `list[Row]` |  |
 
+대화·전사 확정·프로필 발행·검색과 위 삭제 요청·서명 등록·재시도 함수는 서버 전용 SQL 함수를 호출합니다. 조회에는 인증한 사용자 토큰을 사용합니다. `DeletionWorker.run_once()`는 백엔드 작업 처리기에서만 호출하며, 파일·DB·Auth 순서로 처리를 진행합니다.
+
 ### 삭제 추가안 (#123)
+
+위 표의 삭제 함수는 #145의 SQL과 Python 함수에 반영된 상태입니다. 아래는 그 설계의 근거와 조건이며, 개발 DB 적용과 실측 여부는 별도로 확인합니다.
 
 대화 상대·계정 삭제와 삭제 worker 처리를 위한 SQL 함수·열 제안입니다. 모두 `service_role`만 실행하고, 사용자 id는 백엔드가 검증한 값을 `p_user_id`로 넘깁니다. 상태 규칙의 기준은 앱↔백엔드 문서의 '삭제 작업의 상태와 처리 규칙'입니다. Python 함수 서명은 SQL 서명이 정해진 뒤 위 표에 추가합니다. 이 절의 표는 Python 함수 목록이 아니므로 함수 일치 시험의 대상이 아닙니다.
 
@@ -214,8 +223,6 @@ DB 담당의 이슈 #25(스키마·SQL 함수)·#26(Python 함수 명세)과 PR 
 | 운영자 호출 | `retry_deletion_job(null, 작업 id)`는 자동 재개가 막힌 흡수되지 않은 `failed` 고아 작업을 곧바로 다시 `pending`으로 돌리는 보조 수단입니다. 미래로 예약된 `pending`과 `running`은 바꾸지 않고 현재 작업을 돌려줍니다 |
 
 삭제 worker는 백엔드 프로세스의 백그라운드 작업으로 둡니다(제안, 실행 위치와 외부 파생물 정리 책임은 합의 필요). 서버가 시작될 때와 주기적으로 `claim_deletion_job`으로 작업을 집고, 처리 중에는 `heartbeat_deletion_job`으로 진행을 알리며, 단계가 끝날 때마다 `finish_deletion_step`으로 `remaining_steps`를 줄입니다. 서버가 중간에 멈춰도 `remaining_steps`부터 이어가며 이미 끝난 단계를 다시 처리하지 않습니다.
-
-SQL 함수(`create_chat_turn`, `start_chat_stage`, `finish_chat_stage`, `record_turn_total_ms`, `expire_chat_stages`, `confirm_record_text`, `publish_style_profile`, `search_record_chunks`, `request_record_deletion`)는 위 표의 같은 이름의 Python 함수가 호출하고, 나머지 함수는 테이블을 직접 읽고 씁니다.
 
 ### 호출 규칙
 

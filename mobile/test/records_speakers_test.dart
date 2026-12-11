@@ -414,6 +414,10 @@ void main() {
     expect(find.text('이 기록을 제공한 사람은 누구인가요?'), findsOneWidget);
     expect(find.text('메시지 2개'), findsNWidgets(2));
     expect(find.text('메시지 1개'), findsNWidgets(2));
+    // Nothing is masked before the record is stored: only what goes to the
+    // AI, and not names or addresses (#179).
+    expect(find.text(speakerPrivacyNotice), findsOneWidget);
+    expect(find.textContaining('저장 전에 가려요'), findsNothing);
     expect(
       tester
           .widget<FilledButton>(find.byKey(const ValueKey('record-upload')))

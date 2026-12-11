@@ -9,9 +9,12 @@ from pydantic import AwareDatetime
 
 from app import db
 from app.core.auth import get_user_db
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.db.record_text_types import ProcessedText, SourceFormat
 from app.schemas.text_version import TextDraftEdit, TextVersionList, TextVersionOut, TextVersionState, validate_text_row
+from app.services.analysis_trigger import request_analysis_after_confirm
+from app.services.deletion import account_write
 from app.services.kakao import BlankText, NoChatMessages, SpeakerNameTooLong, TooManySpeakers, analyze_stored_text
 from app.services.transcript_source import UtteranceBudgetExceeded, transcript_source
 
@@ -47,8 +50,9 @@ async def list_text_versions(record_id: UUID, user_db: UserDB) -> TextVersionLis
 @router.patch("/text-versions/{text_version_id}", summary="전사 초안 수정")
 async def edit_text_draft(text_version_id: UUID, body: TextDraftEdit, user_db: UserDB) -> TextVersionOut:
     try:
-        row = await user_db.edit_text_draft(
-            text_version_id, content=body.content, expected_updated_at=body.expected_updated_at)
+        async with account_write(user_db):
+            row = await user_db.edit_text_draft(
+                text_version_id, content=body.content, expected_updated_at=body.expected_updated_at)
     except db.ConflictError as exc:
         error = db.to_http_error(exc, operation="edit_text_draft").body["error"]
         raise AppError(409, error["code"], error["message"], retryable=False) from None
@@ -60,8 +64,10 @@ async def confirm_text_version(
     text_version_id: UUID,
     user_db: UserDB,
     expected_updated_at: Annotated[AwareDatetime | None, Header(alias="X-Expected-Updated-At")] = None,
+    settings: Settings = Depends(get_settings),
 ) -> TextVersionOut:
-    state = validate_text_row(TextVersionState, await user_db.get_text_version(text_version_id, include_content=False))
+    async with account_write(user_db):  # 삭제 중에는 숨겨진 행의 404보다 409가 먼저다.
+        state = validate_text_row(TextVersionState, await user_db.get_text_version(text_version_id, include_content=False))
     record = await user_db.get_record(state.record_id)
     if record["status"] == "deleting":
         raise db.NotFoundError()
@@ -82,8 +88,9 @@ async def confirm_text_version(
     except UtteranceBudgetExceeded:
         raise AppError(422, "INVALID_INPUT", "초안의 발화가 너무 많아요.", retryable=False) from None
     try:
-        row = await user_db.confirm_current_record_text(
-            version.id, expected_updated_at=expected_updated_at, source=source)
+        async with account_write(user_db):
+            row = await user_db.confirm_current_record_text(
+                version.id, expected_updated_at=expected_updated_at, source=source)
     except db.ValidationError as exc:
         speaker_error = _SPEAKER_ERRORS.get(exc.code or "")
         if speaker_error is None:
@@ -91,4 +98,6 @@ async def confirm_text_version(
         code, message = speaker_error
         speakers = source.get("speaker_candidates", [])
         raise AppError(422, code, message, retryable=True, speakers=speakers) from None
-    return validate_text_row(TextVersionOut, row)
+    confirmed = validate_text_row(TextVersionOut, row)
+    await request_analysis_after_confirm(user_db, record["persona_id"], settings)
+    return confirmed

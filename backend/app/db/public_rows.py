@@ -13,7 +13,7 @@ _FIELDS = {
     "text_version": "id record_id revision content status confirmed_at created_at updated_at",
     "style_profile": "id persona_id version source_revision content model_name status created_at updated_at",
     "deletion_job": "id target_type target_id status remaining_steps attempt_count last_error_code "
-                    "created_at updated_at finished_at",
+                    "created_at updated_at finished_at next_attempt_at parent_job_id",
 }
 
 

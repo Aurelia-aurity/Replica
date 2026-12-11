@@ -12,7 +12,7 @@ TOKEN = "SYNTHETIC_STARTUP_TEST_TOKEN"
 
 
 @pytest.mark.parametrize(("token", "exit_code", "auth_state"), [
-    (None, 0, "disabled"),
+    (None, 0, "blocked"),
     ("", 1, None),
     (" \t\u2003 ", 1, None),
     (TOKEN, 0, "enabled"),
@@ -70,5 +70,6 @@ def test_service_token_configuration_at_startup(
         if token:
             assert token not in caplog.text
     else:
-        assert observed == [(401 if auth_state == "enabled" else 200, 200, 200, 200)]
+        # 토큰 없이 시작하면 어떤 Bearer를 보내도 거절한다. 상태 확인 경로는 인증 대상이 아니다.
+        assert observed == [(401, 200 if auth_state == "enabled" else 401, 200, 200)]
         assert startup_logs == [f"service_auth={auth_state}"]

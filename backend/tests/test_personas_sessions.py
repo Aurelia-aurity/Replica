@@ -161,7 +161,7 @@ def test_patch_persona_updates_only_sent_fields(client, fake_db, fields, expecte
     ({"display_name": 42}, "display_name"),
     ({"provider_address": False}, "provider_address"),
     ({"provider_address": "합성\x00호칭"}, "provider_address"),
-    ({"display_name": "합성 표시 이름", "user_id": "synthetic-other-user"}, "user_id"),
+    ({"display_name": "합성 표시 이름", "user_id": "synthetic-other-user"}, None),
 ])
 def test_patch_persona_invalid_body_reports_request_field(client, fields, field):
     res = client.patch(f"/personas/{new_id()}", json=fields)
@@ -253,3 +253,10 @@ def test_session_title_limits(client):
     blank = client.post("/sessions", json={**base, "title": "  "})
     assert too_long.status_code == blank.status_code == 422
     assert too_long.json()["error"]["field"] == blank.json()["error"]["field"] == "title"
+
+
+def test_unknown_key_name_is_not_echoed(client):
+    response = client.post("/personas", json={"name": "합성 대상", "synthetic-secret-key": "x"})
+    assert response.status_code == 422
+    assert response.json()["error"]["field"] is None
+    assert "synthetic-secret-key" not in response.text

@@ -120,13 +120,24 @@ class RepositoryTests(unittest.IsolatedAsyncioTestCase):
                  self.user.list_sessions(persona_id=P), self.user.get_turn(T), self.user.list_turns(S),
                  self.user.get_record(R), self.user.list_records(persona_id=P), self.user.get_text_version(V),
                  self.user.list_text_versions(R), self.user.get_current_style_profile(P),
-                 self.user.get_deletion_job(T), self.user.list_deletion_jobs()]
+                 self.user.get_deletion_job(T), self.user.has_open_account_deletion(), self.user.list_deletion_jobs()]
         for call in calls:
             await call
         for request in self.transport.calls:
             self.assertEqual(request["method"], "GET")
             self.assertEqual(request["params"]["user_id"], "eq." + U1)
             self.assertEqual(request["headers"]["Authorization"], "Bearer token-a")
+
+    async def test_open_account_lookup_filters_before_limiting(self):
+        self.transport.responses[("GET", "/rest/v1/deletion_jobs")] = [
+            Response(200, [{"user_id": U1}]), Response(200, []),
+        ]
+        self.assertTrue(await self.user.has_open_account_deletion())
+        self.assertEqual(self.transport.calls[-1]["params"], {
+            "select": "user_id", "target_type": "eq.account", "status": "neq.completed",
+            "user_id": "eq." + U1, "limit": "1",
+        })
+        self.assertFalse(await self.user.has_open_account_deletion())
 
     async def test_missing_or_cross_owner_is_unavailable(self):
         self.transport.responses[("GET", "/rest/v1/personas")] = [Response(200, [])]

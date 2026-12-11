@@ -13,6 +13,7 @@ from app.db import UserDatabase
 from app.db.profile_queue import ProfileQueue
 from app.schemas.profile_status import AnalysisRequest, AnalysisStatus, ProfileStatus
 from app.schemas.persona import PersonaCreate, PersonaList, PersonaOut, PersonaPatch
+from app.services.deletion import account_write
 
 router = APIRouter(prefix="/personas", tags=["personas"])
 
@@ -36,7 +37,8 @@ class PersonaPatchRoute(APIRoute):
 
 @router.post("", response_model=PersonaOut, status_code=201, summary="대화 상대 생성")
 async def create_persona(req: PersonaCreate, user_db: UserDatabase = Depends(get_user_db)):
-    return await user_db.create_persona(req.name, persona_id=req.persona_id)
+    async with account_write(user_db):
+        return await user_db.create_persona(req.name, persona_id=req.persona_id)
 
 
 @router.get("", response_model=PersonaList, summary="대화 상대 목록")
@@ -57,7 +59,8 @@ async def get_persona(persona_id: UUID, user_db: UserDatabase = Depends(get_user
 async def patch_persona(
     persona_id: UUID, fields: PersonaPatch, user_db: UserDatabase = Depends(get_user_db),
 ):
-    return await user_db.update_persona_addresses(persona_id, fields=fields)
+    async with account_write(user_db):
+        return await user_db.update_persona_addresses(persona_id, fields=fields)
 
 
 router.add_api_route(
@@ -80,6 +83,8 @@ async def request_style_analysis(
     if timeout is None:
         raise AppError(503, "ANALYSIS_UNAVAILABLE", "분석 작업을 접수할 수 없습니다.", retryable=False)
     key = body.operation_id if body else None
-    created, analysis = await ProfileQueue(user_db, persona_id).request(key, datetime.now(UTC) + timedelta(seconds=timeout))
+    async with account_write(user_db):
+        created, analysis = await ProfileQueue(user_db, persona_id).request(
+            key, datetime.now(UTC) + timedelta(seconds=timeout))
     response.status_code = 202 if created else 200
     return analysis
