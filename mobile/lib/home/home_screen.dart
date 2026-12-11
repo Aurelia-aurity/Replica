@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../chat/partner_field.dart';
 import '../history/conversation.dart';
 import '../history/conversation_service.dart';
 import '../history/history_screen.dart';
@@ -208,6 +209,36 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Persona? _partner(String personaId) {
+    for (final persona in widget.personas.personas) {
+      if (persona.id == personaId) return persona;
+    }
+    return null;
+  }
+
+  /// Opened from a conversation whose partner value the server refused
+  /// (#183): SC-13 for the name, SC-07 for how the partner addresses the
+  /// user. Completes with the partner's name once that screen is closed.
+  Future<String?> _fixPartner(String personaId, PartnerField field) async {
+    final persona = _partner(personaId);
+    if (persona == null) {
+      _notice(partnerMissingNotice);
+      return null;
+    }
+    switch (field) {
+      case PartnerField.displayName:
+        await openPersonaRename(context, widget.personas, persona);
+      case PartnerField.providerAddress:
+        await openSpeechProfile(
+          context,
+          widget.personas,
+          persona,
+          onOpenRecordUpload: _openRecordUpload,
+        );
+    }
+    return _partner(personaId)?.label;
+  }
+
   void _notice(String text) {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -386,6 +417,7 @@ class _HomeScreenState extends State<HomeScreen> {
         widget.history,
         voice: voice,
         persona: persona,
+        onFixPartner: _fixPartner,
       );
     } catch (_) {
       if (mounted) _notice('새 대화를 열지 못했어요. 대화 상대와 연결 상태를 확인해 주세요.');
@@ -415,6 +447,7 @@ class _HomeScreenState extends State<HomeScreen> {
           widget.history,
           latest,
           conversationName: name,
+          onFixPartner: _fixPartner,
         );
       }
     } catch (_) {
@@ -586,6 +619,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onShowRecords: _showRecords,
         onGoHome: _goHome,
         onRecordCheckFailed: _recordCheckFailed,
+        onFixPartner: _fixPartner,
         bottomNavigationBar: _navigation(),
       );
     }

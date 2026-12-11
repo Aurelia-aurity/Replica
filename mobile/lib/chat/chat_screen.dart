@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'chat_service.dart';
 import 'ai_disclosure_sheet.dart';
+import 'partner_field.dart';
 import 'voice_screen.dart';
 import 'reply_audio_player.dart';
 import 'reply_evidence.dart';
@@ -32,6 +33,7 @@ class ChatScreen extends StatefulWidget {
     this.audioPlayer,
     this.voiceRecorder,
     this.voiceAudioPlayer,
+    this.onFixPartner,
   });
   final ChatService service;
   final String conversationName;
@@ -46,6 +48,10 @@ class ChatScreen extends StatefulWidget {
 
   /// AI acknowledgement stored with the conversation by its service.
   final DateTime? acknowledgedAt;
+
+  /// Opens where a partner value the server refused is fixed ([PartnerField]).
+  /// Null shows only the notice naming the place.
+  final PartnerFixLauncher? onFixPartner;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -71,6 +77,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _speechPrompt = false;
   bool _retryable = true;
   String _failureNotice = '응답을 받지 못했어요.';
+
+  /// The partner value the last failure was about, if it was one.
+  PartnerField? _partnerField;
+
+  /// The screen fixing [_partnerField] is open.
+  bool _fixingPartner = false;
 
   @override
   void initState() {
@@ -203,16 +215,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           failure.kind == BackendFailureKind.staleSession) {
         return;
       }
+      final partnerField = PartnerField.of(failure);
       setState(() {
         _failedMessage = text;
         _retryable = failure.canRetry;
-        _failureNotice = failure.userMessage;
+        _partnerField = partnerField;
+        _failureNotice = partnerField?.notice ?? failure.userMessage;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _failedMessage = text;
         _retryable = true;
+        _partnerField = null;
         _failureNotice = '응답을 받지 못했어요.';
       });
     } finally {
@@ -481,10 +496,28 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _fixPartner(PartnerField field) async {
+    final launcher = widget.onFixPartner;
+    if (launcher == null || _fixingPartner) return;
+    setState(() => _fixingPartner = true);
+    try {
+      await launcher(field);
+    } finally {
+      if (mounted) setState(() => _fixingPartner = false);
+    }
+  }
+
   Widget _failureActions() {
+    final partnerField = _partnerField;
     return Wrap(
       spacing: 4,
       children: [
+        if (partnerField != null && widget.onFixPartner != null)
+          TextButton.icon(
+            onPressed: _fixingPartner ? null : () => _fixPartner(partnerField),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: Text(partnerField.action),
+          ),
         if (_retryable)
           TextButton.icon(
             onPressed: () => _send(retry: _failedMessage),
@@ -512,6 +545,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         audioPlayer: widget.voiceAudioPlayer,
         blockedReason: widget.blockedReason,
         conversationName: widget.conversationName,
+        onFixPartner: widget.onFixPartner,
         lastQuestion: _latestText(isUser: true),
         lastReply: _latestText(isUser: false),
         lastReplyDetails: _lastReplyDetails(),

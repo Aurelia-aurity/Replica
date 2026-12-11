@@ -7,6 +7,7 @@ import '../services/backend_service.dart';
 import '../services/request_timeouts.dart';
 import '../shared/conversation_widgets.dart';
 import 'chat_service.dart';
+import 'partner_field.dart';
 import 'reply_audio_player.dart';
 import 'reply_evidence.dart';
 import 'voice_recorder.dart';
@@ -27,6 +28,7 @@ class VoiceScreen extends StatefulWidget {
     this.blockedReason,
     this.recorder,
     this.audioPlayer,
+    this.onFixPartner,
   });
   final String conversationName;
   final ChatService service;
@@ -37,6 +39,10 @@ class VoiceScreen extends StatefulWidget {
   final SpeechAudio? initialAudio;
   final VoiceRecorder? recorder;
   final ReplyAudioPlayer? audioPlayer;
+
+  /// Opens where a partner value the server refused is fixed ([PartnerField]).
+  /// Null shows only the notice naming the place.
+  final PartnerFixLauncher? onFixPartner;
   @override
   State<VoiceScreen> createState() => _VoiceScreenState();
 }
@@ -68,6 +74,13 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
 
   /// The last speech request got a 409: the server may still be synthesizing.
   bool _ttsConflict = false;
+
+  /// The partner value [_error] is about, if it is one. Cleared with every
+  /// other error so its button never shows under another notice.
+  PartnerField? _partnerField;
+
+  /// The screen fixing [_partnerField] is open.
+  bool _fixingPartner = false;
   int _captureGeneration = 0, _sendGeneration = 0, _playGeneration = 0;
   bool _ownsSend(int generation) => mounted && generation == _sendGeneration;
   bool get _busy =>
@@ -190,6 +203,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     setState(() {
       _starting = true;
       _error = null;
+      _partnerField = null;
       _permission = false;
       _failedStage = null;
     });
@@ -234,6 +248,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       _starting = false;
       _pending = null;
       _permission = error == CaptureFailure.permission;
+      _partnerField = null;
       _failedStage = 'recording';
       _error = switch (error) {
         CaptureFailure.permission => '음성 질문을 녹음하려면 마이크 권한이 필요해요. 설정에서 허용해 주세요.',
@@ -293,6 +308,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
     setState(() {
       _phase = VoicePhase.processing;
       _error = null;
+      _partnerField = null;
       _failedStage = null;
       _ttsFailed = false;
       _ttsConflict = false;
@@ -320,11 +336,13 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
           failure.kind == BackendFailureKind.staleSession) {
         return;
       }
+      final partnerField = PartnerField.of(failure);
       setState(() {
         _phase = VoicePhase.failed;
         _failedStage = failure.stage;
         _retryable = failure.canRetry;
-        _error = failure.userMessage;
+        _partnerField = partnerField;
+        _error = partnerField?.notice ?? failure.userMessage;
       });
     } on TimeoutException {
       if (_ownsSend(generation)) {
@@ -363,6 +381,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   void _playbackInterrupted() {
     setState(() {
       _error = '통화나 오디오 출력 변경으로 재생을 멈췄어요. 다시 재생해 주세요.';
+      _partnerField = null;
     });
     unawaited(_stopPlayback());
   }
@@ -446,6 +465,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       setState(() {
         _playing = true;
         _error = null;
+        _partnerField = null;
         _paused = false;
         _ttsFailed = false;
         _failedStage = null;
@@ -471,6 +491,17 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
       if (mounted && generation == _playGeneration) {
         setState(() => _ttsBusy = false);
       }
+    }
+  }
+
+  Future<void> _fixPartner(PartnerField field) async {
+    final launcher = widget.onFixPartner;
+    if (launcher == null || _fixingPartner) return;
+    setState(() => _fixingPartner = true);
+    try {
+      await launcher(field);
+    } finally {
+      if (mounted) setState(() => _fixingPartner = false);
     }
   }
 
@@ -678,6 +709,18 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                                   '설정 열기',
                                   style: TextStyle(color: Colors.white),
                                 ),
+                              ),
+                            if (_partnerField != null &&
+                                widget.onFixPartner != null)
+                              TextButton.icon(
+                                onPressed: _busy || _fixingPartner
+                                    ? null
+                                    : () => _fixPartner(_partnerField!),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                ),
+                                icon: const Icon(Icons.edit_outlined, size: 18),
+                                label: Text(_partnerField!.action),
                               ),
                             if (_pending != null && _retryable)
                               TextButton(

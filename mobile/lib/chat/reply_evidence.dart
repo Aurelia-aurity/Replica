@@ -3,6 +3,13 @@ import 'package:flutter/material.dart';
 import 'chat_reply.dart';
 import '../shared/conversation_widgets.dart';
 
+/// Under the evidence sheet's title. An excerpt is the masked quote the
+/// server sent to the AI, not the stored record: numbers and emails in it
+/// can show as placeholders such as `[전화번호]` while the record keeps the
+/// original (#74, #179).
+const evidenceMaskingNotice =
+    '답변에 사용된 기록 조각이에요. AI에 보낸 글이라 전화번호·계좌번호 같은 번호와 이메일은 [전화번호]처럼 가려져 있을 수 있어요. 원본 기록은 그대로예요.';
+
 Future<void> showReplyEvidence(BuildContext context, ChatReply reply) =>
     showModalBottomSheet<void>(
       context: context,
@@ -44,7 +51,7 @@ Future<void> showReplyEvidence(BuildContext context, ChatReply reply) =>
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 20),
                     child: Text(
-                      '답변에 사용된 기록 조각이에요.',
+                      evidenceMaskingNotice,
                       style: TextStyle(color: Color(0xFF68766F)),
                     ),
                   ),

@@ -123,6 +123,8 @@ void main() {
     expect(find.text('합성 자료.txt'), findsOneWidget);
     expect(find.text('2026년 10월 3일'), findsOneWidget);
     expect(find.text('검증용 원문 조각입니다.'), findsOneWidget);
+    // The excerpt is the masked quote sent to the AI, not the record (#179).
+    expect(find.text(evidenceMaskingNotice), findsOneWidget);
     await tester.tap(find.byTooltip('근거 기록 닫기'));
     await tester.pumpAndSettle();
     expect(find.text('근거가 있는 합성 답변'), findsOneWidget);
