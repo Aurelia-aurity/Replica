@@ -1,5 +1,41 @@
 # Replica Mobile
 
+사용자가 기록을 올리고 대화 상대와 텍스트·음성으로 대화하는 레플리카의 Flutter 앱입니다.
+
+담당: 김민균(Flutter 프론트엔드, 화면 기획서)
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+| --- | --- |
+| [`lib/`](lib/) | 화면별 코드(`auth`·`home`·`chat`·`history`·`profile`·`records`·`settings`)와 공통 전송 계층(`services`) |
+| [`test/`](test/) | 화면 흐름·키보드 영역·환경 설정·서비스 어댑터 검사 |
+| [`config/`](config/) | 실행 모드별 설정(`dev.android.json`·`dev.local.json`)과 실제 인증·스테이징·운영 예시 |
+| [`.run/`](.run/) | Android Studio 공유 실행 설정(실제 인증·더미) |
+| [`pubspec.yaml`](pubspec.yaml) | 앱 의존성과 Flutter 프로젝트 설정 |
+| 화면별 문서(`SC*.md`, 예: [SC01.md](SC01.md)), [RECORDS.md](RECORDS.md) | 화면별 구현 범위와 검증 기록 |
+
+## 빠르게 실행·확인
+
+저장소 루트에서 `mobile` 폴더로 이동해 더미 실행으로 화면을 확인하고 테스트를 실행합니다.
+
+```powershell
+cd mobile
+flutter pub get
+flutter run -d <기기ID> --dart-define-from-file=config/dev.local.json
+flutter test
+```
+
+## 문서 안내
+
+- [문서](#문서): 화면별·공통 문서 목록
+- [개발 환경](#개발-환경)과 [실행과 환경 설정](#실행과-환경-설정): Flutter 버전, 인증 모드별 설정 파일
+- [현재 화면과 동작](#현재-화면과-동작)과 [구조와 동작](#구조와-동작): 구현 범위와 `lib/` 구성
+- [직접 실행 및 검증](#직접-실행-및-검증): 포맷·분석·테스트·웹 빌드 명령과 최근 검증 결과
+- 관련 계약: [앱 ↔ 백엔드 API 명세](../contracts/app-backend/api-spec.md), [화면 기획서 ver.2](<../docs/requirements/레플리카 화면 기획서_ver.2.pdf>)
+
+---
+
 레플리카의 Flutter 앱입니다. SC-01 로그인·회원가입, SC-02 홈, SC-03~SC-06 기록 관리, SC-07 말투 프로필, SC-08 AI 생성 안내, SC-09 텍스트 대화, SC-10 음성 대화, SC-11 대화 이력, SC-12 설정·계정, SC-13 프로필 만들기·이름 수정의 화면과 API 호출 코드를 구현했습니다.
 
 실행 방식은 인증 모드에 따라 두 가지입니다.

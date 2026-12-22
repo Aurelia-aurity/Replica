@@ -1,6 +1,43 @@
 # Backend
 
-FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리합니다.
+FastAPI 기반 백엔드로, 앱 요청을 받아 사용자·기록·대화 데이터를 Supabase에 저장하고 AI 서버와 외부 STT·TTS를 호출합니다.
+
+담당: 윤서준(프론트엔드와 백엔드의 API·통신 연동)
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+|---|---|
+| [`app/routers/`](app/routers/) | API 엔드포인트(대화 상대, 대화방, 기록, 전사 버전, 삭제, 대화, 음성 점검) |
+| [`app/services/`](app/services/) | 텍스트·음성 대화 한 턴 처리 |
+| [`app/clients/`](app/clients/) | LLM 서버·STT·TTS 외부 호출(Mock, ElevenLabs) |
+| [`app/db/`](app/db/) | Supabase 로그인 확인·저장·조회 모듈 |
+| [`app/workers/`](app/workers/) | 말투 프로필 분석 작업자 |
+| [`tests/`](tests/) | pytest 시험(가짜 DB·가짜 AI) |
+| [`.env.example`](.env.example) | 환경변수 목록(가짜 값) |
+
+## 빠르게 실행·확인
+
+Python 3.12 가상환경을 만든 뒤 `backend` 폴더에서 실행합니다. 운영체제별 전체 절차는 아래 실행 항목에 나와 있습니다.
+
+```bash
+pip install -r requirements-dev.txt
+uvicorn app.main:app --reload
+pytest
+```
+
+서버를 띄운 뒤 http://localhost:8000/health 와 http://localhost:8000/docs 에서 상태와 API 형식을 확인합니다.
+
+## 문서 안내
+
+- [현재 상태](#현재-상태), [개인화 대화 오프라인 검증](#개인화-대화-오프라인-검증-137), [폴더 구조](#폴더-구조)
+- 실행: [Windows](#실행-windows-vs-code), [macOS / Linux](#실행-macos--linux), [Docker](#docker)
+- [API 목록](#api-목록), [업로드·요청 검증](#업로드요청-검증), [환경변수](#환경변수), [검증 범위](#검증-범위)
+- [DB 모듈과 초기화](#db-모듈과-초기화), [말투 프로필 분석 작업자](#말투-프로필-분석-작업자-137)
+- 계약: [앱 ↔ 백엔드](../contracts/app-backend/api-spec.md), [백엔드 ↔ DB](../contracts/backend-db/api-spec.md), [백엔드 ↔ AI](../contracts/backend-ai/api-spec.md)
+- DB: [스키마·권한·검증 SQL](../infra/supabase/README.md), [DB 함수 사용법](../docs/architecture/db-python-api.md)
+
+---
 
 외부 음성 API 연동은 이 서비스에서 시작하며, 별도의 음성 서버는 만들지 않습니다.
 앱·AI 서버 연동 형식은 `../contracts/`, DB 변경은 `../infra/supabase/`에서 관리합니다.

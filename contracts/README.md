@@ -1,6 +1,35 @@
 # API Contracts
 
-앱↔백엔드↔AI 서버의 연동 약속을 관리합니다.
+앱·백엔드·DB·AI 서버 사이의 요청·응답 형식과 오류 규칙을 파트 간 연동 약속으로 관리합니다.
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+| --- | --- |
+| [`app-backend/`](app-backend/) | 앱 ↔ 백엔드 API 명세 |
+| [`backend-db/`](backend-db/) | 백엔드 ↔ DB 함수 명세와 개인화 생명주기 |
+| [`backend-ai/`](backend-ai/) | 백엔드 ↔ AI 통합 명세, 호출 순서, 합의 상태, 합성 예제 검사 스크립트 |
+| [`baseline/`](baseline/) | 백엔드 ↔ AI 초기 초안과 요청·성공·오류 JSON Schema |
+| [`tests/`](tests/) | baseline JSON Schema와 예제 검사 |
+| [`requirements-test.txt`](requirements-test.txt) | 검사용 의존성 |
+
+## 빠르게 실행·확인
+
+저장소 루트에서 `requirements-test.txt`의 의존성을 설치한 환경에서 실행합니다.
+
+```sh
+python3 -m unittest discover -s contracts/tests -v
+python3 contracts/backend-ai/verify_contract.py --baseline-dir contracts/baseline
+```
+
+## 문서 안내
+
+- [초안](#초안): baseline 호출 계약과 검증 명령
+- [백엔드↔AI 고도화 합의안](#백엔드ai-고도화-합의안): 통합 명세와 합성 문서 검사
+- [호출 순서와 curl 예제](backend-ai/api-call-flow.md), [합의 상태·미검증 항목](backend-ai/review-status.md)
+- 구현: [백엔드 README](../backend/README.md), [DB 구조와 검증](../infra/supabase/README.md)
+
+---
 
 | 구간 | 명세 |
 | --- | --- |

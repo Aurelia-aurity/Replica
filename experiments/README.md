@@ -1,6 +1,40 @@
 # Experiments
 
-모델 선정, 프롬프트·검색(RAG)·말높임 등 개인화 단계 실험, AI 서버 지연 시간 측정을 관리합니다.
+Replica의 모델 선정, 프롬프트·검색(RAG)·말높임 같은 개인화 단계 실험과 AI 서버 지연 시간 측정을 관리합니다.
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+| --- | --- |
+| [`results/`](results/) | 날짜·이슈별 실험 결과 문서 |
+| [`baseline/`](baseline/README.md) | 현 LLM baseline 평가(#33) |
+| [`evaluation/`](evaluation/README.md) | 평가 지표·모델 비교 프로필(#36·#37) |
+| [`model77/`](model77/README.md) | 서비스 모델 재비교 도구(#77) |
+| [`rag/`](rag/README.md) | 오프라인 RAG 검색·생성 실험(#59) |
+| [`warmup_timing/`](warmup_timing/README.md) | 워밍업·구간별 지연 측정(#96) |
+
+## 빠르게 실행·확인
+
+저장소 루트에서 실행하는 실험 도구 테스트입니다. 평가 실행·채점 방법은 각 도구의 README를 따릅니다.
+
+```bash
+python -m unittest discover -s experiments/baseline/tests -v
+python -m unittest discover -s experiments/evaluation/tests -v
+python3 -m unittest discover -s experiments/model77 -p 'test_*.py' -v
+```
+
+## 문서 안내
+
+- [결과 문서 목록](#결과-문서-목록)
+- [실험 도구 안내](#실험-도구-안내)
+- [현 LLM baseline 평가 (#33)](#현-llm-baseline-평가-33)
+- [평가 지표 확장 (#36)](#평가-지표-확장-36)
+- [화자 귀속 단일 변경(O3) DEV 실험 (#100)](#화자-귀속-단일-변경o3-dev-실험-100)
+- [서버 워밍업·구간별 지연 (#96)](#서버-워밍업구간별-지연-96)
+- [병합본 `main` 개인화 전체 흐름·질의 인코더 재검증 (#171)](#병합본-main-개인화-전체-흐름질의-인코더-재검증-171)
+- 서비스 AI 코드: [`ai/README.md`](../ai/README.md)
+
+---
 
 - `configs/`: 평가 실행 설정
 - `results/`: 공유 가능한 지표, 표, 분석 결과
