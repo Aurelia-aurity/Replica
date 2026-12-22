@@ -1,6 +1,40 @@
 # Replica DB 구조 및 검증 결과
 
-2026-10-09 기준. Supabase / Supabase Postgres Best Practices 스킬의 최소 권한·RLS·검증 지침을 적용했다.
+레플리카 Supabase Postgres의 테이블·RLS·DB 함수 SQL과 이를 확인하는 롤백형 검증 SQL·로컬 검사기를 보관합니다.
+
+담당: 임재성(DB 설계·저장·조회 모듈)
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+| --- | --- |
+| [`redesign.sql`](redesign.sql) | 2026-10-09 재설계 적용 SQL 보관본(테이블 6개 신설, 백엔드 전용 함수 8개) |
+| [`weekend_integration.sql`](weekend_integration.sql), [`record_metadata.sql`](record_metadata.sql) | 후속 배포 보관본 |
+| 날짜가 붙은 `2026*.sql` (예: [`20261201114529_deletion_job_workflow.sql`](20261201114529_deletion_job_workflow.sql)) | 삭제 작업·개인화·대화 근거 등 증분 SQL |
+| `verify_*.sql` (예: [`verify_redesign.sql`](verify_redesign.sql)) | 끝에서 ROLLBACK하는 검증 SQL |
+| [`tests/`](tests/) | PGlite로 저장소 SQL을 적용해 확인하는 로컬 검사기(`*.mjs`) |
+
+## 빠르게 실행·확인
+
+저장소 루트에서 실행합니다.
+
+```powershell
+npm install --prefix .cache/db-check --no-package-lock --no-save @electric-sql/pglite@0.3.14
+node infra/supabase/tests/verify_record_metadata.mjs .cache/db-check/node_modules/@electric-sql/pglite/dist/index.js
+node infra/supabase/tests/verify_deletion_job_workflow.mjs .cache/db-check/node_modules/@electric-sql/pglite/dist/index.js
+```
+
+## 문서 안내
+
+- [적용 상태](#적용-상태), [테이블 관계](#테이블-관계), [백엔드 전용 DB 함수](#백엔드-전용-db-함수): 2026-10-09 최초 설계
+- [실행한 검증](#실행한-검증), [남은 연동 작업과 주의사항](#남은-연동-작업과-주의사항), [최종 점검](#최종-점검)
+- [#124 원격 배포와 복구](#124-원격-배포와-복구): 적용 순서와 로컬 검증
+- [#123 삭제 작업 시작과 인수](#123-삭제-작업-시작과-인수), [#123 삭제 완료와 업로드 서명 등록](#123-삭제-완료와-업로드-서명-등록)
+- 관련 문서: [Python DB 함수 명세 및 사용법](../../docs/architecture/db-python-api.md), [주말 통합 인계](../../docs/architecture/db-weekend-integration.md)
+
+---
+
+2026-10-09 기준. 최소 권한·RLS(행 수준 보안)·롤백형 검증 원칙에 따라 설계하고 검증했다.
 
 > 「적용 상태」부터 「최종 점검」까지는 2026-10-09 최초 설계 기록이다(일부 후속 사항 추가). 이후 증분은 「#124 원격 배포와 복구」 이하 절과 날짜가 붙은 `2026*.sql` 파일을 본다.
 

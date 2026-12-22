@@ -1,6 +1,42 @@
 # AI
 
-학교 GPU에서 실행할 LLM 추론과 개인화 코드를 관리합니다.
+Replica의 AI 서버 코드로, 학교 GPU에서 실행할 LLM 추론(대화 답변 생성, 말투 프로필 분석·병합)과 기록 인코딩·검색(RAG) 같은 개인화 코드를 관리합니다.
+
+담당: 김태환(AI 개발·통신)
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+| --- | --- |
+| [`src/server.py`](src/server.py) | 추론 HTTP 서버(`--mode baseline`·`persona`·`profile-awq`) |
+| [`src/persona_adapter.py`](src/persona_adapter.py) | 근거·프로필·가드를 더한 페르소나 답변 생성(`Qwen/Qwen3-8B`) |
+| [`src/profile_awq.py`](src/profile_awq.py) | 말투 프로필 분석·병합 서빙(`Qwen/Qwen3-32B-AWQ`) |
+| [`src/rag/`](src/rag/) | 검색 v2 근거 선택 |
+| [`src/record_encoding.py`](src/record_encoding.py) | 오프라인 기록 인코딩·청킹 |
+| [`tests/`](tests/) | GPU 없이 실행하는 단위·로컬 HTTP 테스트 |
+| [`configs/`](configs/) | 공유 가능한 모델·추론 설정 |
+
+## 빠르게 실행·확인
+
+저장소 루트에서 실행합니다.
+
+```bash
+python3 -m unittest discover -s ai/tests -v
+python3 ai/src/server.py --help
+python3 -B ai/scripts/local_persona_transport.py
+```
+
+## 문서 안내
+
+- [Startup warmup and timing (#96)](#startup-warmup-and-timing-96)
+- [오프라인 baseline (#13)](#오프라인-baseline-13)
+- [개인화 API (#78)](#개인화-api-78)
+- [학교 GPU baseline HTTP API (#43)](#학교-gpu-baseline-http-api-43)
+- [E4 프로필 서빙 (#137)](#e4-프로필-서빙-137)
+- 호출 계약: [`contracts/backend-ai/api-spec.md`](../contracts/backend-ai/api-spec.md), [검토 상태](../contracts/backend-ai/review-status.md)
+- 비교·평가 실험: [`experiments/README.md`](../experiments/README.md)
+
+---
 
 서버는 `src/server.py`입니다. 대화 답변은 `--mode persona`의 `Qwen/Qwen3-8B`, 말투 프로필 분석·병합은 `--mode profile-awq`의 `Qwen/Qwen3-32B-AWQ`로 실행합니다(아래 [개인화 API (#78)](#개인화-api-78), [E4 프로필 서빙 (#137)](#e4-프로필-서빙-137) 절). 전체 테스트는 저장소 루트에서 `python3 -m unittest discover -s ai/tests -v`로 실행합니다.
 

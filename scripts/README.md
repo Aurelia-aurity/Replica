@@ -1,5 +1,37 @@
 # Scripts
 
+GitHub 이슈·PR·Project와 Notion 보드를 동기화하고 Discord 알림을 보내는 협업 도구 스크립트(Python 표준 라이브러리)를 모아 둡니다.
+
+담당: 김태환(PM, 협업 도구·공통 CI)
+
+## 한눈에 보기
+
+| 구성 | 설명 |
+| --- | --- |
+| [`notion_sync.py`](notion_sync.py), [`sync_simple.py`](sync_simple.py) | GitHub ↔ Notion 전체 대조 CLI 진입점과 동기화 엔진 |
+| [`ordinary_sync_request.py`](ordinary_sync_request.py) | 실행 허가를 확인한 뒤 동기화를 실행하고 증거를 보고하는 일반 동기화 경로 |
+| [`project_status_request.py`](project_status_request.py) | 기존 이슈의 일반 3개 상태 변경 요청 |
+| [`discord_notify.py`](discord_notify.py), [`discord_transport.py`](discord_transport.py) | Issue·PR·CI 사건의 Discord Webhook 전달 |
+| [`tests/`](tests/) | 외부 네트워크 없이 실행하는 합성 검사 |
+
+## 빠르게 실행·확인
+
+저장소 루트에서 실행합니다.
+
+```sh
+python3 -B -m unittest discover -s scripts/tests -p 'test_*.py'
+python3 -B scripts/notion_sync.py --dry-run
+```
+
+## 문서 안내
+
+- [GitHub Project ↔ Notion](#github-project--notion): 전체 대조와 상태 우선 규칙
+- [변경 기반 및 주기적 일반 동기화](#변경-기반-및-주기적-일반-동기화): relay 요청·증거 재전송·상태 변경 요청
+- [GitHub → Discord](#github--discord): 알림 전달과 데이터 계약
+- 관련 문서: [동기화 운영 문서](../docs/architecture/notion-sync.md), [relay 안내](../cloudflare/notion-relay/README.md), [Discord 운영 안내](../docs/discord.md)
+
+---
+
 ## GitHub Project ↔ Notion
 
 `sync_simple.py`는 GitHub 이슈·PR 메타데이터와 6개 작업 상태(`백로그`·`준비 중`·`진행 중`·`검토 중`·`완료`·`취소`)를 GitHub Project와 Notion 데이터 소스 사이에서 전체 대조하며 `notion_sync.py`는 CLI 진입점입니다. GitHub 종료·재오픈·연결 PR 사실을 우선하고 한쪽 변경은 전파하며 양쪽이 서로 다른 유효한 값으로 변경되면 Notion 값을 우선합니다. 마지막 확인 기준은 Notion의 숨김 `rich_text` 속성 `동기화 기준`에 `{v:1,status,facts:{closed,reason,ready}}` JSON으로 저장하고 Project → Notion 표시 속성 → `동기화 기준` 순서로 쓰기와 재조회 확인을 수행합니다(무변경 행은 직접 Project 단건 재조회 1회 수행). 손상된 `동기화 기준`은 해당 Issue만 건너뛰고 고정된 `INVALID_CHECKPOINT` 코드와 Issue 번호만 보고하며 다른 정상 행은 계속 처리합니다. 영구 보류나 별도 shadow 모드는 두지 않으며 같은 계획 생성기를 쓰는 `--dry-run`과 공개 `sync-simple-plan` 실행 산출물(확정 결과와 분리된 Issue 메타데이터 갱신 필드명 및 PR `create`/`update`/`none` 계획 포함, 민감 원문 제외)로 실행 계획을 확인합니다. 자세한 규칙과 운영 전환 절차는 [동기화 운영 안내](../docs/architecture/notion-sync.md)를 참고하세요.
