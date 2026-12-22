@@ -37,8 +37,7 @@
 | 최종 발표 PDF | [presentations/2026-12-12-final.pdf](presentations/2026-12-12-final.pdf) | 03 발표자료 | - | 2026-12-12 발표 |
 | 최종 발표 PPTM | - | [03 발표자료](https://drive.google.com/drive/folders/1z7lRkFuPOrIoRhunD4q-EDv_S3jvpezC) | [Drive 파일](https://drive.google.com/file/d/1BPqYlQ69mu6D77OmdNtoIEq8dwkj7CLX/view) | Drive 보관 (팀 접근 필요) |
 | 시연 영상 | [media/replica-demo.mp4](media/replica-demo.mp4) | 03(PPTM 내장 영상) | - | 무음악 공개본 |
-| 수업 최종보고서 | - | [02 계획서·보고서](https://drive.google.com/drive/folders/1PIRsaJr-T1Cg6hIu9koZ0jf9FhNFou6H) | [레플리카_산학프로젝트_최종보고서.docx](https://drive.google.com/file/d/12l58r0bUwfstho0HYCcDR893L8GmZlf0/view) | 작성 중 · Drive 보관(팀 접근 필요) |
-| 산학협력 결과보고서 | - | [02 보관 예정](https://drive.google.com/drive/folders/1PIRsaJr-T1Cg6hIu9koZ0jf9FhNFou6H) | 개별 링크 확인 중 | 작성 중 · Drive 개별 파일 미확인 |
+| 최종보고서(산학협력 결과보고서) | - | [04 실적·제출증빙](https://drive.google.com/drive/folders/1FA6lJF114nI4KqlPbmlTQQXZXf7_2sMB) | [Replica_산학협력프로젝트_결과보고서.hwp](https://drive.google.com/file/d/1n27QDSnwbdZBMnFMU-QazEkdndbnZ2w1/view) | 최종본 · Drive 보관(팀 접근 필요) |
 | UCWIT 논문 | [reports/ucwit2026/UCWIT2026_Replica.pdf](reports/ucwit2026/UCWIT2026_Replica.pdf) | 04(논문 DOCX) | - | 익명 심사본 (작업 원고와 별도) |
 | UCWIT 포스터 | [reports/ucwit2026/poster.pdf](reports/ucwit2026/poster.pdf) | 04(포스터 원본) | - | 공개본 |
 | 산학 X배너 | [reports/banner/Replica_X배너.pdf](reports/banner/Replica_X배너.pdf) | 03 발표자료(편집용 PPTX) | - | 제작 당시 제목 유지 |
