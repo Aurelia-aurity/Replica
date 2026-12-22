@@ -13,12 +13,12 @@ FastAPI 기반 사용자·기록·대화 API와 외부 STT·TTS 연동을 관리
 - **텍스트 대화 흐름(`/chat/text`)** 은 명세(`../contracts/app-backend`)의 로그인·DB 연동 형식으로 구현했습니다. 로그인한 사용자의
   대화방에 턴을 저장하고, AI를 한 번 호출하고, 결과를 저장합니다. 같은 `turn_id`로 다시 보내면 끝난 답변은 저장된 결과를 돌려줍니다.
 - 대화 상대(`/personas`)와 대화방 생성(`/sessions`)도 같은 방식으로 동작합니다.
-- 가짜 DB·가짜 AI로 시험했습니다. **실제 Supabase와 실제 AI 서버에는 아직 연결해 보지 않았습니다.**
+- 자동 시험(`pytest`)은 가짜 DB·가짜 AI를 사용합니다. 로컬 개발 환경(`APP_ENV=local`)에서 로컬 Supabase와 학교 GPU AI 서버(`Qwen3-8B` 답변, `Qwen3-32B-AWQ` 분석)를 연결한 텍스트 흐름(기록 확정 → 분석 자동 접수 → 검색 → `POST /chat/text` → 인용 저장)은 #171에서 합성 기록 1건으로 확인했습니다([결과](../experiments/results/2026-12-11-issue171-main-personalization-flow/README.md)). 운영 환경은 확인하지 않았습니다.
 - **삭제**: `DELETE /records/{id}`·`/personas/{id}`·`/account`(202), `GET /deletion-jobs`, `GET /deletion-jobs/{id}`, `POST /deletion-jobs/{id}/retry`를 구현했습니다. 계정 삭제가 끝나기 전의 쓰기는 409 `ACCOUNT_DELETING`, 로그인 계정이 사라진 토큰은 삭제 작업 상태에 따라 401 `ACCOUNT_DELETED`·`ACCOUNT_DELETION_INCOMPLETE`입니다. 실제 삭제는 `DELETION_WORKER_ENABLED=true`일 때만 처리합니다(기본 꺼짐, 서버 키로 Storage·DB·Auth를 지우므로 개발 DB의 합성 자료로 먼저 확인). **배포 전에 DB에 #145의 SQL이 적용돼 있어야 합니다.** 적용 전에는 업로드 예약(`POST /records`)도 실패합니다. 실제 Supabase에서는 아직 확인하지 않았습니다.
 - **음성 대화 흐름(`/chat/voice`, `/chat/turns/{id}/tts`)** 도 같은 방식으로 구현했습니다(음성 → STT → LLM → TTS, 단계마다 DB 저장).
   STT·TTS는 기본이 **Mock**이고, `STT_PROVIDER`·`TTS_PROVIDER=elevenlabs`로 ElevenLabs(STT `scribe_v2`, TTS `eleven_flash_v2_5`, 한국어)를 쓸 수 있습니다. 설정은 `.env.example`을 따르며 API 키는 `.env`에만 둡니다. 실제 호출은 클라이언트 단위로만 확인했습니다(2026-12-03: 합성 문장 1건의 TTS→STT, 짧은 m4a 녹음 1건의 STT). 서버 API를 거친 음성 대화와 앱의 mp3 재생은 확인하지 않았습니다.
 - `/stt`, `/tts`는 개발 점검용이며 **기본이 꺼져 있습니다**(404). `DEV_SPEECH_ROUTES=true`로 켜도 `APP_ENV=prod`에서는 열리지 않고, `APP_ENV=dev`에서는 로그인(Bearer)이 필요하며, `APP_ENV=local`에서만 로그인 없이 Mock으로 동작합니다.
-- LLM은 `LLM_MODE=mock`(고정 응답) 또는 `remote`(AI 서버 호출 계약 `../contracts/baseline`, 담당자 합의 전)입니다.
+- LLM은 `LLM_MODE=mock`(고정 응답) 또는 `remote`(AI 서버 호출 계약 `../contracts/backend-ai/api-spec.md`. 초기 초안은 `../contracts/baseline`)입니다.
 - `app/db/`는 PR #45·#61의 Supabase DB 모듈입니다. #63의 API와 함께 검증하며, #61의 요청 ID 검증 보완을 유지합니다.
   AI 요청 ID를 DB에 먼저 기록해 결과 저장 때 확인하고, `finish_reason`·전체 소요시간(`total_ms`)을 저장하며, 이력은 DB의 최근 20쌍 조회를 씁니다.
 
@@ -91,11 +91,12 @@ backend/
 ├─ app/
 │  ├─ main.py          # 앱 생성, CORS, 라우터 등록
 │  ├─ core/            # 설정(config.py), 로그인 확인(auth.py), 오류 형식(errors.py), 업로드 검증(uploads.py)
-│  ├─ routers/         # API 엔드포인트 (health, personas, sessions, chat, speech)
+│  ├─ routers/         # API 엔드포인트 (health, personas, sessions, records, text_versions, deletion, chat, speech)
 │  ├─ schemas/         # 요청·응답 형식 (프론트와의 약속)
 │  ├─ services/        # 텍스트(chat_text.py)·음성(chat_voice.py) 대화 한 턴, 단계 공통 처리(turn_stages.py), /stt·/tts 점검(pipeline.py)
 │  ├─ clients/         # 외부 호출 (LLM 서버, STT API, TTS API). STT·TTS는 Mock과 ElevenLabs(elevenlabs.py)
-│  └─ db/              # Supabase 로그인 확인·저장·조회 모듈 (#45, #61)
+│  ├─ db/              # Supabase 로그인 확인·저장·조회 모듈 (#45, #61)
+│  └─ workers/         # 말투 프로필 분석 작업자(run_personalization.py, #137)
 ├─ tests/              # pytest
 ├─ Dockerfile          # 컨테이너 이미지 (build context: backend/)
 ├─ requests.http       # VS Code REST Client용 요청 모음
@@ -146,6 +147,9 @@ Swagger(`/docs`)에서 요청·응답 형식을 확인하고 직접 호출해 �
 | `GET /health` | - | 서버 상태, 연동 모드 |
 | `POST /personas` | JSON `{name, persona_id?}` (로그인 필요) | 대화 상대 객체 (201) |
 | `GET /personas`, `GET /personas/{id}` | `limit`, `offset` (로그인 필요) | 목록 `{items, limit, offset}` / 대화 상대 객체 |
+| `PATCH /personas/{id}` | JSON 이름·호칭 필드 (로그인 필요) | 수정된 대화 상대 객체 |
+| `GET /personas/{id}/style-profile` | (로그인 필요) | 말투 프로필 상태 |
+| `POST /personas/{id}/style-profile/analysis` | 선택 JSON `{operation_id?}` (로그인 필요) | 분석 작업 상태(새 접수 202, 기존 작업 200). `PROFILE_JOB_TIMEOUT_SECONDS` 미설정 시 503 `ANALYSIS_UNAVAILABLE` |
 | `POST /sessions` | JSON `{persona_id, ai_notice_ack_at, title?, session_id?}` (로그인 필요) | 대화방 객체 (201) |
 | `GET /sessions`, `GET /sessions/{id}` | `persona_id?`, `limit`, `offset` (로그인 필요) | 목록 `{items, limit, offset}`(최신순) / 대화방 객체 |
 | `GET /sessions/{id}/turns` | `after_turn_no`, `limit` (로그인 필요) | `{items, after_turn_no, limit}` (`turn_no` 오름차순, 턴 객체) |
@@ -156,6 +160,9 @@ Swagger(`/docs`)에서 요청·응답 형식을 확인하고 직접 호출해 �
 | `GET /records/{id}/text-versions` | (로그인 필요) | `{items}` (`revision` 오름차순) |
 | `PATCH /text-versions/{id}` | JSON `{content, expected_updated_at}` (로그인 필요) | 수정된 초안 |
 | `POST /text-versions/{id}/confirm` | 본문 없음, 필수 `X-Expected-Updated-At` (로그인 필요) | 확정 버전. 시각 누락·불일치 또는 중복 확정은 409 |
+| `DELETE /records/{id}`, `DELETE /personas/{id}`, `DELETE /account` | (로그인 필요) | 삭제 작업 객체 (202) |
+| `GET /deletion-jobs`, `GET /deletion-jobs/{id}` | (로그인 필요) | 삭제 작업 목록 / 삭제 작업 객체 |
+| `POST /deletion-jobs/{id}/retry` | (로그인 필요) | 삭제 작업 객체 (202) |
 | `POST /chat/text` | JSON `{session_id, turn_id, message}` (로그인 필요) | `{turn_id, answer, is_ai_generated, finish_reason, model_name, timings}` |
 | `POST /chat/voice` | multipart `file`(녹음), `session_id`, `turn_id` (로그인 필요) | `{turn_id, transcript, answer, is_ai_generated, finish_reason, model_name, tts_status, audio_base64, audio_format, tts_error, timings}` |
 | `POST /chat/turns/{turn_id}/tts` | (로그인 필요) 답변이 끝난 턴 | `{turn_id, tts_status, audio_base64, audio_format, timings}` / 합성 중인 턴은 409, 완료된 턴은 DB 변경 없이 다시 합성 |
@@ -196,7 +203,7 @@ AWS EC2 배포 시에는 외부 노출을 막기 위해 `-p 127.0.0.1:8000:8000`
 | `APP_ENV` | local | local / dev / prod. prod에서는 음성 기록 예약을 거절(`AUDIO_RECORD_UNAVAILABLE`) |
 | `LOG_LEVEL` | INFO | 로그 레벨 |
 | `CORS_ORIGINS` | `["*"]` | 허용 출처 (JSON 배열). 배포 시 웹앱 도메인으로 제한 |
-| `LLM_MODE` | mock | mock: 고정 응답, remote: 학교 GPU 서버 호출(실제 서버 통합 미검증) |
+| `LLM_MODE` | mock | mock: 고정 응답, remote: 학교 GPU 서버 호출(로컬 개발 환경 통합은 #171에서 확인, 운영 환경 미검증) |
 | `LLM_SERVER_URL` | (없음) | `LLM_MODE=remote`일 때 필수. AI 서버 주소 |
 | `LLM_SERVER_TOKEN` | (없음) | AI 서버로 보내는 Bearer 토큰. AI 서버의 `REPLICA_SERVICE_TOKEN`과 같은 값 |
 | `LLM_TIMEOUT_SECONDS` | (없음) | `LLM_MODE=remote`일 때 필수(0보다 큼). 코드에 기본값은 두지 않으며 초깃값은 15초(AI의 `--deadline-seconds 10`과 함께 사용. 결정 기록과 근거는 `contracts/backend-ai/api-spec.md`의 시간 제한 행). AI HTTP 호출 한 단계의 대기 기준이라 STT·TTS·요청 전체 시간·GPU 마감과 별개이고 만료돼도 GPU 작업은 중단되지 않음. STT·LLM 단계 stale 판정(요청 시 재확인)은 이 값에 30초를 더한 값을 기준으로 하며(`STT_PROVIDER=elevenlabs`이면 STT 대기시간+30초와 비교해 큰 쪽, 최소 30초), 올리면 고아 점유 복구도 늦어질 수 있음. 통합 후 `llm_ms`와 `llm_timeout`·`llm_deadline` 건수로 조정 |
@@ -209,6 +216,11 @@ AWS EC2 배포 시에는 외부 노출을 막기 위해 `-p 127.0.0.1:8000:8000`
 | `SUPABASE_PUBLISHABLE_KEY` | (없음) | 사용자 토큰으로 읽을 때 쓰는 공개 키. 필수 |
 | `SUPABASE_SECRET_KEY` | (없음) | 서버 전용 비밀 키(RLS 우회). `.env`에만 두고 앱·저장소에 넣지 않음. 필수 |
 | `SUPABASE_DB_TIMEOUT_SECONDS` | 10 | DB 요청 제한 시간(초) |
+| `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | (없음) | `STT_PROVIDER`·`TTS_PROVIDER=elevenlabs`일 때 사용. TTS에는 둘 다 필요. 키는 `.env`에만 둠 |
+| `ELEVENLABS_STT_MODEL`, `ELEVENLABS_TTS_MODEL` | `scribe_v2`, `eleven_flash_v2_5` | ElevenLabs STT·TTS 모델 |
+| `ELEVENLABS_TTS_OUTPUT_FORMAT`, `ELEVENLABS_LANGUAGE_CODE`, `ELEVENLABS_TIMEOUT_SECONDS` | `mp3_44100_128`, `ko`, 60 | TTS 출력 형식(`mp3_*` 또는 `wav_*`), 언어, 호출 한 번의 대기 시간(초) |
+| `DELETION_WORKER_ENABLED`, `DELETION_WORKER_POLL_SECONDS` | false, 5 | 삭제 작업자를 API 프로세스에서 실행할지와 확인 간격(초) |
+| `PROFILE_*`, `QUERY_ENCODER_*` | 대부분 (없음). `PROFILE_WORKER_LEASE_SECONDS` 180, `PROFILE_MAX_CALLS` 256 | 말투 분석 작업자와 로컬 질의 인코더 설정. 아래 [로컬 CPU 인코더 설정](#로컬-cpu-인코더-설정-refs-137)과 [말투 프로필 분석 작업자](#말투-프로필-분석-작업자-137) 참고. `.env.example`에는 없음 |
 
 API 키 등 비밀 값은 `.env`에만 기록하고 커밋하지 않습니다.
 
@@ -224,13 +236,14 @@ AI 서버의 `REPLICA_SERVICE_TOKEN`, 백엔드의 `LLM_SERVER_TOKEN`, 분석 �
 | DB 모듈과 로그인 확인 흐름 | 합성 Auth·PostgREST 응답으로 시험 | `tests/test_auth_boundaries.py`, `tests/test_db*.py`. 외부 연결 없음 |
 | 실제 Supabase 대상 시험 | 기본 비활성, 선택 실행 | `REPLICA_DB_LIVE_TEST=1`일 때 읽기, `REPLICA_DB_MUTATING_TEST=1`일 때 합성 계정 시험. 결과는 [DB 구조 및 검증 결과](../infra/supabase/README.md) |
 | 로컬 서버 ↔ 실제 Supabase 수동 확인 | 개발자 수동 확인(자동 시험 아님) | 로컬에서 서버를 띄워 실제 토큰으로 `/personas` 조회까지 확인 |
-| **미검증** | - | 운영 환경, Supabase Storage 정책, 실제 GPU AI 서버(원격 LLM은 가짜 서버로만 시험), 외부 STT·TTS 제공자(Mock만), 앱 실연동 |
+| 로컬 통합(#171) | 직접 실행, 합성 기록 1건 | 로컬 개발 환경에서 로컬 Supabase와 학교 GPU AI 서버를 연결해 기록 확정부터 `POST /chat/text` 답변·인용 저장까지 확인, 웹 앱의 인용 근거 표시는 수동 확인. [결과](../experiments/results/2026-12-11-issue171-main-personalization-flow/README.md) |
+| **미검증** | - | 운영 환경, Supabase Storage 정책, 서버 API를 거친 음성 대화(ElevenLabs는 클라이언트 단위 호출만 확인), 앱의 mp3 재생, 실기기 앱 연동, 여러 사용자 부하 |
 
 ## DB 모듈과 초기화
 
 - [함수 인자·반환값·호출 예시](../docs/architecture/db-python-api.md), [통합 인계와 SQL 적용 순서](../docs/architecture/db-weekend-integration.md), [스키마·권한·검증 SQL](../infra/supabase/README.md).
-- **DB 전제**: 연결할 Supabase 프로젝트에 적용 이력 `baseline_chat_schema` → `replica_db_redesign` → `weekend_db_integration`이 있어야 대화·대화방·대화 상대 API가 동작합니다. 이미 적용한 SQL은 재실행하지 않으며, 새 환경의 적용 순서는 위 두 문서를 따릅니다.
-- **선행 계약 문서**: 앱 ↔ 백엔드 `../contracts/app-backend/api-spec.md`, 백엔드 ↔ DB `../contracts/backend-db/api-spec.md`, 백엔드 ↔ AI `../contracts/baseline/`.
+- **DB 전제**: 연결할 Supabase 프로젝트에 적용 이력 `baseline_chat_schema` → `replica_db_redesign` → `weekend_db_integration`이 있어야 대화·대화방·대화 상대 API가 동작합니다. 기록·삭제·개인화 API는 이후 증분(`record_metadata.sql`, `infra/supabase/2026*.sql` 등)도 필요합니다. 이미 적용한 SQL은 재실행하지 않으며, 각 증분의 선행 조건과 적용 방법은 [`infra/supabase/README.md`](../infra/supabase/README.md)를 따릅니다.
+- **선행 계약 문서**: 앱 ↔ 백엔드 `../contracts/app-backend/api-spec.md`, 백엔드 ↔ DB `../contracts/backend-db/api-spec.md`, 백엔드 ↔ AI `../contracts/backend-ai/api-spec.md`(초기 초안 `../contracts/baseline/`).
 - DB 모듈은 표준 라이브러리를 사용합니다. FastAPI 서버·전체 테스트는 Python 3.12와 `requirements-dev.txt`가 필요합니다.
 - 서버 시작 시 설정 팩토리를 만들고, 각 요청의 JWT를 `await database.for_user(access_token)`으로 확인합니다. 사용자 객체를 다른 요청과 공유하지 않습니다.
 - DB 모듈 자체는 `.env`를 자동 탐색하지 않습니다. API의 `load_db_settings()`가 실행 폴더의 `.env`를 명시적으로 읽고 환경변수를 우선 적용합니다. DB만 사용할 때는 `Settings.from_env()` 또는 명시적 `Settings.from_env_file(path)`를 사용합니다.

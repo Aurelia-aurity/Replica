@@ -29,7 +29,7 @@ python experiments/stage1-95/prepare95.py CORPUS_PATH PLAN_PATH ENCODER_PATH TOK
 STAGE95_EXECUTE_DEV=YES python experiments/stage1-95/run_dev.py PACK MODEL OUTPUT
 ```
 
-- Requires explicit `STAGE95_EXECUTE_DEV=YES` and an existing `DIS02` Slurm allocation.
+- Requires explicit `STAGE95_EXECUTE_DEV=YES` and an existing school GPU Slurm allocation.
 - `dev.sbatch` is prepared but not submitted (estimated 90–150 GPU minutes, unmeasured; 180-minute ceiling).
 - **Pre-Submission Check**: The operator must verify an empty `squeue` before any separately authorized submission.
 - No paid judge is built into the runner.

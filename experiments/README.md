@@ -1,6 +1,6 @@
 # Experiments
 
-모델 선정, 개인화 단계, STT·TTS 품질과 지연 시간 비교를 관리합니다.
+모델 선정, 프롬프트·검색(RAG)·말높임 등 개인화 단계 실험, AI 서버 지연 시간 측정을 관리합니다.
 
 - `configs/`: 평가 실행 설정
 - `results/`: 공유 가능한 지표, 표, 분석 결과
@@ -8,6 +8,39 @@
 결과에는 실행 날짜, 코드 커밋, 모델·설정, 평가 데이터 버전·출처, 측정 방법을 함께 기록합니다.
 개인 발화·대화·전사문·생성 응답 등 민감한 원문은 결과 파일에도 넣지 않습니다.
 가중치·체크포인트·대용량 산출물은 Git 밖에서 관리하고 준비 방법만 문서화합니다.
+
+## 결과 문서 목록
+
+| 날짜 | 이슈 | 주제 | 결과 |
+| --- | --- | --- | --- |
+| 2026-10-10 | #33 | Qwen2.5-7B-Instruct baseline 평가 | [결과](results/2026-10-10-qwen2.5-7b-baseline/README.md) |
+| 2026-10-13 | #36 | Qwen2.5-7B-Instruct 평가 지표 확장 | [결과](results/2026-10-13-qwen2.5-7b-evaluation/README.md) |
+| 2026-10-17 | #37 | 기본 모델 비교 평가 | [결과](results/2026-10-17-issue37-model-comparison/README.md) |
+| 2026-10-22 | #55 | 근거성 개선 시스템 프롬프트 실험 | [결과](results/2026-10-22-issue55-prompt-experiment/README.md) |
+| 2026-10-25 | #58 | 근거성 보완과 말투 프로필 적용 프롬프트 2차 실험 | [결과](results/2026-10-25-issue58-prompt-round2/README.md) |
+| 2026-10-30 | #59 | 오프라인 RAG 실험 | [결과](results/2026-10-30-issue59-rag-offline/README.md) |
+| 2026-11-05 | #77 | 서비스 모델 재비교(3개 라운드). 교체 후보 없이 `Qwen/Qwen3-8B` 기준선 유지 | [결과](results/2026-11-05-issue77-model-recomparison/README.md) |
+| 2026-11-07 | #77 후속 | Qwen3.5-9B DEV 비교 | [결과](results/2026-11-07-qwen35-9b-dev/README.md) |
+| 2026-11-07 | #88 | 말높임 LoRA DEV1·DEV2·DEV3 실험 | [결과](results/2026-11-07-issue88-register-lora/README.md) |
+| 2026-11-09 | #95 | 근거성·말투 오류 원인 분리 DEV 실험 | [결과](results/2026-11-09-issue95-error-source-split/README.md) |
+| 2026-11-10 | #100 | 화자 귀속 단일 변경(O3) DEV 실험 | [결과](results/2026-11-10-issue100-speaker-attribution/README.md) |
+| 2026-11-14 | #96 | 준비 완료 전 워밍업·구간별 지연 측정 | [결과](results/2026-11-14-issue96-warmup-timing/README.md) |
+| 2026-12-04 | #96 | AI 서버 단독 생성 지연 측정 | [결과](results/2026-12-04-issue96-generation-latency/README.md) |
+| 2026-12-11 | #171 | 병합본 `main` 개인화 전체 흐름·질의 인코더 재검증 | [결과](results/2026-12-11-issue171-main-personalization-flow/README.md) |
+
+서비스 답변 모델은 `Qwen/Qwen3-8B`입니다(2026-11-10 PM 결정, #107. [`backend/README.md`](../backend/README.md) 환경변수 `LLM_MODEL_NAME` 참조). 비교 근거는 위 #37·#77 결과입니다.
+
+## 실험 도구 안내
+
+- [baseline/](baseline/README.md): 현 LLM baseline 평가(#33)
+- [evaluation/](evaluation/README.md): 평가 지표·모델 비교 프로필(#36·#37)
+- [rag/](rag/README.md): 오프라인 RAG 검색·생성 실험(#59)
+- [model77/](model77/README.md): 서비스 모델 재비교 도구(#77)
+- [lora88/](lora88/README.md): 말높임 LoRA 실험(#88)
+- [persona_guard/](persona_guard/README.md): 페르소나 가드 실험·런타임 유틸리티
+- [stage1-95/](stage1-95/README.md): 오류 원인 분리 오프라인 도구(#95)
+- [stage1-100/](stage1-100/README.md): 화자 귀속 DEV 도구(#100)
+- [warmup_timing/](warmup_timing/README.md): 워밍업·구간별 지연 측정(#96)
 
 ## 현 LLM baseline 평가 (#33)
 

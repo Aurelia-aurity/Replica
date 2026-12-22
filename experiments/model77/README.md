@@ -17,26 +17,27 @@ for script in experiments/model77/*.sbatch; do bash -n "$script" || exit; done
 ## School execution
 
 Copy `experiments/model77/{smoke.py,profiles.json,smoke.sbatch}` and
-`ai/configs/baseline.json` to `/abr/coss40/model-77/`, preserving paths.
-Check `squeue -u coss40` before submitting; only one GPU job may be active.
+`ai/configs/baseline.json` to a `model-77/` work directory on the school GPU
+server (`$WORK_DIR/model-77` below), preserving paths.
+Check `squeue -u $USER` before submitting; only one GPU job may be active.
 
 ```bash
-cd /abr/coss40/model-77
+cd "$WORK_DIR/model-77"
 sbatch experiments/model77/smoke.sbatch
 ```
 
-The wrapper requests `p02`, `DIS02`, one GPU, and 40 minutes, using the existing
-`/abr/coss40/replica-llm-venv/bin/python`. It runs only Qwen3-8B and
+The wrapper requests the school GPU partition/node, one GPU, and 40 minutes,
+using the existing `$WORK_DIR/replica-llm-venv/bin/python`. It runs only Qwen3-8B and
 kanana-2-3b-instruct, sequentially in separate Python processes so CUDA memory
 is released between models. It exits after both processes, retaining failures.
 No installs, downloads, servers, or deletion are needed.
 
-Models are loaded offline from `/abr/coss40/replica-models/<name>` with
+Models are loaded offline from `$WORK_DIR/replica-models/<name>` with
 `trust_remote_code=False`, safetensors, bf16 weights and eager attention.
 The runner checks native model type and the local config download metadata
 revision when present; missing metadata is explicitly `declared_only`.
 Non-baseline models require an exact `DONE <model_id>` log line in
-`/abr/coss40/issue77-download.log`; pre-existing Qwen3-8B is the exception.
+`$WORK_DIR/issue77-download.log`; pre-existing Qwen3-8B is the exception.
 
 ## Inputs and results
 
@@ -109,14 +110,14 @@ exactly 4096 actual tokens. No decision input is padded or truncated.
 The sequential wrapper defaults to DEV:
 
 ```bash
-cd /abr/coss40/model-77
+cd "$WORK_DIR/model-77"
 sbatch experiments/model77/decision.sbatch dev
 ```
 
 Required remote files are `inputs/dev/bundle.json`, `inputs/audit-dev.json` and
 `inputs/stress-<model>.json`, plus the runner modules and existing model files.
-The wrapper requests one DIS02 GPU and the existing Python environment; it
-refuses a competing coss40 job. It does not install or download anything.
+The wrapper requests one school GPU and the existing Python environment; it
+refuses a competing job from the same account. It does not install or download anything.
 
 `decision.py` validates artifact hashes, revision metadata and native templates
 before model loading. Each model gets six excluded DEV warmups, six memory-only
@@ -183,7 +184,7 @@ loading/execution but retains six warmups and every normal B/C call. Audit
 prompt for the 4096-token ceiling. The normal default retains stress behavior.
 The `dev-reg` wrapper mode selects `inputs/dev-r1-reg/bundle.json` and
 `inputs/r1-reg/audit-dev.json`. `MODEL77_ROOT` may select a separate remote root
-to preserve round-1 sources; its default remains `/abr/coss40/model-77`.
+to preserve round-1 sources; its default remains the original `model-77` work directory.
 
 ```bash
 sbatch --export=ALL,MODEL77_ROOT=ROUND2_REMOTE_ROOT \
@@ -262,14 +263,15 @@ byte-for-byte, following the neighbouring committed sbatch files. The script
 contains no connection address, password, token or other credential.
 
 The launch form recorded for the frozen input directory, after separate
-authorization and checksum preflight, is:
+authorization and checksum preflight, is (partition and node names are replaced
+with placeholders in this public copy):
 
 ```bash
-cd /abr/coss40/model-77/inputs-v3
-sbatch --job-name=model77-decision-v3 --partition=p02 --nodelist=DIS02 \
+cd "$WORK_DIR/model-77/inputs-v3"
+sbatch --job-name=model77-decision-v3 --partition=GPU-PARTITION-A --nodelist=GPU-NODE-A \
   --gres=gpu:1 --time=04:00:00 \
-  --chdir=/abr/coss40/model-77/inputs-v3 \
-  --output=/abr/coss40/model-77/decision-v3-%j.out \
+  --chdir="$WORK_DIR/model-77/inputs-v3" \
+  --output="$WORK_DIR/model-77/decision-v3-%j.out" \
   --export=ALL,MODEL77_RUN_ID=decision-v3 run.sbatch
 ```
 

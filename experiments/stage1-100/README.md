@@ -114,15 +114,15 @@ The fixed primary360 uses one-sided exact McNemar alpha .05 plus >=5 percentage
 point error reduction. Four paired-harm CP NI gates use Bonferroni alpha .0125,
 margins .03 grounding/core and .05 safe/chat. C is diagnostic only.
 `ANNOTATION_RUBRIC.md` defines blinded semantic speaker/time annotations.
-Selected judge execution uses the local judge-v2 bridge
-`.local-work/judge-v2/stage100_route.py`: grounding20/style20, lean envelope,
+Selected judge execution uses a local judge-v2 bridge script
+(`stage100_route.py`, kept outside the repository): grounding20/style20, lean envelope,
 unchanged quality rubric/screen/audit/fallback, separate semantic annotation20,
 then symmetric discordant-pair-only two-repeat Terra majority.
 Private sidecars, annotation prompts and provider transport remain local as in
 #95. `adjudication100.py` contains only provider-free selection/majority logic.
-`CRITERIA.md` and `.local-work/issue100/PREFREEZE.md` define the policy, cost
-sensitivities and limitations. Exact route identity is recorded in
-`.local-work/issue100/JUDGE_ROUTE_IDENTITY.json`; it is not a freeze receipt.
+`CRITERIA.md` and a local pre-freeze note (`PREFREEZE.md`, outside the repository) define the policy, cost
+sensitivities and limitations. Exact route identity is recorded in a local
+`JUDGE_ROUTE_IDENTITY.json` (outside the repository); it is not a freeze receipt.
 Its pre-freeze status string and the pack's preparation status remain unchanged
 to preserve their hashes; the separate receipt binds their frozen use.
 The identity-covered annotation rubric likewise retains pre-freeze wording
@@ -130,16 +130,10 @@ byte-for-byte; the frozen criteria/receipt supersede its preparation status.
 Human anchor labeling is skipped by user decision and recorded as a judge
 limitation: repeat agreement and agent spot checks do not establish accuracy.
 
-Future opt-in local commands, NOT authorization to run #100 judges now:
-
-```bash
-export PYTHONPATH=experiments/rag:experiments/stage1-95:experiments/stage1-100:.local-work/judge-v2
-python .local-work/judge-v2/stage100_route.py prepare DATA PACK GENERATIONS NEW_PREPARED
-python .local-work/judge-v2/stage100_route.py live PREPARED NEW_OUTPUT ROUTE_IDENTITY \
-  --authorization EXPLICIT_FUTURE_AUTHORIZATION \
-  --max-jev N --max-grounding N --max-style N \
-  --max-semantic-jev N --max-semantic-terra N --max-readjudication N
-```
+Judge commands run the local bridge script above, which is not included in this
+repository, with explicit per-call budgets (`--max-jev`, `--max-grounding`,
+`--max-style`, `--max-semantic-jev`, `--max-semantic-terra`,
+`--max-readjudication`). The frozen policy is `CRITERIA.md`.
 
 All budgets default to zero; receipt caching cannot collapse independent
 re-adjudication runs because each repeat has distinct opaque IDs and calls.

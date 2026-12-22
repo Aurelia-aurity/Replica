@@ -2,16 +2,15 @@
 
 앱↔백엔드↔AI 서버의 연동 약속을 관리합니다.
 
-baseline 구현 전에 다음을 합의합니다.
+| 구간 | 명세 |
+| --- | --- |
+| 앱 ↔ 백엔드 | [app-backend/api-spec.md](app-backend/api-spec.md) |
+| 백엔드 ↔ DB | [backend-db/api-spec.md](backend-db/api-spec.md), [개인화 생명주기](backend-db/personalization-lifecycle.md) |
+| 백엔드 ↔ AI | [backend-ai/api-spec.md](backend-ai/api-spec.md)(통합 명세), [baseline/](baseline/README.md)(초기 초안과 JSON Schema) |
 
-- 텍스트 대화 요청·응답과 AI 생성 표시
-- 음성 입력·출력의 파일 형식과 전달 방식
-- 오류 코드·오류 응답·타임아웃 처리
-- 스트리밍 여부와 스트리밍 이벤트 형식
-- 합성 데이터로 작성한 요청·응답 예시
-
-아직 확정된 API 명세는 없습니다.
-OpenAPI 등 실제 명세를 도입할 때 관리 원본과 생성 절차를 하나로 정해 중복 편집을 피합니다.
+각 명세 안의 항목별 구현·제안·합의 상태는 해당 문서를 따릅니다.
+초기(baseline 구현 전)에는 텍스트 대화 요청·응답과 AI 생성 표시, 음성 입력·출력 형식, 오류·타임아웃 처리, 스트리밍 여부, 합성 요청·응답 예시를 합의 대상으로 잡았습니다.
+OpenAPI 등 생성형 명세를 도입할 때 관리 원본과 생성 절차를 하나로 정해 중복 편집을 피합니다.
 
 ## 초안
 
