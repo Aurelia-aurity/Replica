@@ -38,17 +38,18 @@ main outcomes. Interrupted/unexecuted slots remain pending.
 
 Use the already observed baseline environment: Python 3.12.7, CUDA-capable RTX
 A6000, torch 2.7.1+cu118, transformers 4.57.1, accelerate 1.15.0, safetensors
-0.8.0. The user ran all three suites on DIS02 on 2026-10-13; returned logs
+0.8.0. The user ran all three suites on the school GPU node on 2026-10-13; returned logs
 were revalidated locally. `SLURM_JOB_ID`, a virtual environment, CUDA and
 native bf16 support are required. No packages are installed by these scripts.
 
 Run from the extracted bundle root. Existing output directories are rejected.
+`$WORK_DIR` below is the work directory on the school GPU server (site-specific).
 
 ```bash
-source /abr/coss40/replica-llm-venv/bin/activate
-python experiments/evaluation/run.py --suite human --model-path /abr/coss40/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-human-001
-python experiments/evaluation/run.py --suite record_qa --model-path /abr/coss40/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-qa-001
-python experiments/evaluation/run.py --suite instructions --model-path /abr/coss40/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-instructions-001
+source $WORK_DIR/replica-llm-venv/bin/activate
+python experiments/evaluation/run.py --suite human --model-path $WORK_DIR/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-human-001
+python experiments/evaluation/run.py --suite record_qa --model-path $WORK_DIR/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-qa-001
+python experiments/evaluation/run.py --suite instructions --model-path $WORK_DIR/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-instructions-001
 python experiments/evaluation/report.py --run experiments/results/issue36-human-001 --output experiments/results/issue36-human-scoring-001
 python experiments/evaluation/report.py --run experiments/results/issue36-qa-001 --output experiments/results/issue36-qa-scoring-001
 python experiments/evaluation/report.py --run experiments/results/issue36-instructions-001 --output experiments/results/issue36-instructions-scoring-001
@@ -104,43 +105,44 @@ The pinned code requires Python >=3.10. The actual Python 3.12.7 GPU smoke and
 full test completed; `pip check` reported no broken requirements. Use a separate
 venv so benchmark installation does not change the baseline environment.
 
-In the observed school setup, ABRM02 could download dependencies but DIS02 had
-DNS failures. The baseline interpreter targets `/raid/coss40/anaconda3/bin/python3`,
-which existed only on DIS02. Activating that venv on ABRM02 did not make its
-interpreter usable. Prepare data/wheels on ABRM02 with its available Python,
-then create and install the benchmark venv on an allocated DIS02 node.
+In the observed school setup, the login node could download dependencies but the
+GPU node had DNS failures. The baseline interpreter targets a node-local Anaconda
+Python that existed only on the GPU node. Activating that venv on the login node
+did not make its interpreter usable. Prepare data/wheels on the login node with
+its available Python, then create and install the benchmark venv on an allocated
+GPU node.
 Commands below document the successful setup; use fresh directories on a new
 installation. The failed empty `issue36-kobest-data` directory was preserved.
 
 ```bash
 # Login/preparation node: public data download, no GPU needed.
-python experiments/evaluation/kobest.py prepare --data-dir /abr/coss40/issue36-kobest-data-002
-git clone https://github.com/EleutherAI/lm-evaluation-harness.git /abr/coss40/issue36-lm-eval
-git -C /abr/coss40/issue36-lm-eval checkout d6de81643928d653435c431bae19945d41d32520
-python -m pip wheel --no-deps --wheel-dir /abr/coss40/issue36-kobest-wheels /abr/coss40/issue36-lm-eval rouge-score sqlitedict word2number setuptools wheel
-python -m pip download --dest /abr/coss40/issue36-kobest-wheels --find-links /abr/coss40/issue36-kobest-wheels --only-binary=:all: --python-version 3.12 --constraint experiments/evaluation/runtime-constraints.txt "lm_eval==0.4.14.dev0" "transformers==4.57.1"
+python experiments/evaluation/kobest.py prepare --data-dir $WORK_DIR/issue36-kobest-data-002
+git clone https://github.com/EleutherAI/lm-evaluation-harness.git $WORK_DIR/issue36-lm-eval
+git -C $WORK_DIR/issue36-lm-eval checkout d6de81643928d653435c431bae19945d41d32520
+python -m pip wheel --no-deps --wheel-dir $WORK_DIR/issue36-kobest-wheels $WORK_DIR/issue36-lm-eval rouge-score sqlitedict word2number setuptools wheel
+python -m pip download --dest $WORK_DIR/issue36-kobest-wheels --find-links $WORK_DIR/issue36-kobest-wheels --only-binary=:all: --python-version 3.12 --constraint experiments/evaluation/runtime-constraints.txt "lm_eval==0.4.14.dev0" "transformers==4.57.1"
 ```
 
 ```bash
-# Allocated DIS02 node. --system-site-packages alone inherits Anaconda, not
+# Allocated GPU node. --system-site-packages alone inherits Anaconda, not
 # replica-llm-venv. Disable that inheritance and add only the baseline library.
-/abr/coss40/replica-llm-venv/bin/python -m venv --system-site-packages /abr/coss40/replica-kobest-venv
-source /abr/coss40/replica-kobest-venv/bin/activate
-python - <<'PY'
+$WORK_DIR/replica-llm-venv/bin/python -m venv --system-site-packages $WORK_DIR/replica-kobest-venv
+source $WORK_DIR/replica-kobest-venv/bin/activate
+python - <<PY
 from pathlib import Path
 import sysconfig
-cfg = Path('/abr/coss40/replica-kobest-venv/pyvenv.cfg')
+cfg = Path('$WORK_DIR/replica-kobest-venv/pyvenv.cfg')
 cfg.write_text(cfg.read_text().replace('include-system-site-packages = true', 'include-system-site-packages = false'))
-(Path(sysconfig.get_path('purelib')) / 'replica-baseline.pth').write_text('/abr/coss40/replica-llm-venv/lib/python3.12/site-packages\n')
+(Path(sysconfig.get_path('purelib')) / 'replica-baseline.pth').write_text('$WORK_DIR/replica-llm-venv/lib/python3.12/site-packages\n')
 PY
 python -c "import torch, transformers, accelerate, safetensors; print(torch.__version__, transformers.__version__, accelerate.__version__, safetensors.__version__); print(torch.cuda.is_available(), torch.cuda.is_bf16_supported())"
-python -m pip install --no-index --find-links /abr/coss40/issue36-kobest-wheels setuptools wheel
-python -m pip install --no-index --find-links /abr/coss40/issue36-kobest-wheels --no-build-isolation --constraint experiments/evaluation/runtime-constraints.txt -e /abr/coss40/issue36-lm-eval
+python -m pip install --no-index --find-links $WORK_DIR/issue36-kobest-wheels setuptools wheel
+python -m pip install --no-index --find-links $WORK_DIR/issue36-kobest-wheels --no-build-isolation --constraint experiments/evaluation/runtime-constraints.txt -e $WORK_DIR/issue36-lm-eval
 python -m pip check
-python -m pip freeze --all > /abr/coss40/issue36-kobest-packages.txt
+python -m pip freeze --all > $WORK_DIR/issue36-kobest-packages.txt
 # Allocated GPU node, in the separate venv. Smoke results cannot be final scores.
-python experiments/evaluation/kobest.py run --smoke --harness /abr/coss40/issue36-lm-eval --data-dir /abr/coss40/issue36-kobest-data-002 --model-path /abr/coss40/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-kobest-smoke-001
-python experiments/evaluation/kobest.py run --harness /abr/coss40/issue36-lm-eval --data-dir /abr/coss40/issue36-kobest-data-002 --model-path /abr/coss40/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-kobest-001
+python experiments/evaluation/kobest.py run --smoke --harness $WORK_DIR/issue36-lm-eval --data-dir $WORK_DIR/issue36-kobest-data-002 --model-path $WORK_DIR/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-kobest-smoke-001
+python experiments/evaluation/kobest.py run --harness $WORK_DIR/issue36-lm-eval --data-dir $WORK_DIR/issue36-kobest-data-002 --model-path $WORK_DIR/replica-models/Qwen2.5-7B-Instruct --output experiments/results/issue36-kobest-001
 ```
 
 The wrapper uses official preprocessing/prompts/choices and raw likelihoods:
@@ -177,7 +179,7 @@ HellaSwag acc_norm is required and checked against its sample mean.
 
 `model-profiles.json` pins each compared model's repo id and revision, chat
 template arguments and the KoBEST BOS policy. Baseline profile path:
-`/abr/coss40/replica-models/Qwen2.5-7B-Instruct`. `--profile` records these in the
+`$WORK_DIR/replica-models/Qwen2.5-7B-Instruct`. `--profile` records these in the
 run config/identity; collection rejects mixed profiles across suites/KoBEST.
 Without `--profile`, configs, identities and behavior equal the #36 baseline.
 The declared revision is not proof of the local weights; artifact hashes are.
@@ -195,10 +197,10 @@ The declared revision is not proof of the local weights; artifact hashes are.
   silently replacing greedy decoding. The #36 Qwen2.5 config predates 4.50, so
   its behavior is unchanged.
 
-Download on ABRM02 (DIS02 has no DNS), then run each suite per profile:
+Download on the login node (the GPU node has no DNS), then run each suite per profile:
 
 ```bash
-cd /abr/coss40/replica-models
+cd "$WORK_DIR/replica-models"
 # Baseline reuses the existing Qwen2.5-7B-Instruct folder (download metadata
 # revision a09a354...); its artifact hashes are recorded per run.
 huggingface-cli download skt/A.X-4.0-Light --revision ba21c20ea1b31ded1ec3e2fb432335077dc4be98 --local-dir A.X-4.0-Light
@@ -210,11 +212,11 @@ huggingface-cli download kakaocorp/kanana-1.5-8b-instruct-2505 --revision c963a5
 
 ```bash
 # Example for one profile; repeat with the matching profile/folder pair.
-P=qwen3-8b M=/abr/coss40/replica-models/Qwen3-8B
+P=qwen3-8b M=$WORK_DIR/replica-models/Qwen3-8B
 for s in human record_qa instructions; do
   python experiments/evaluation/run.py --suite $s --profile $P --model-path $M --output experiments/results/issue37-$P-$s-001
 done
-python experiments/evaluation/kobest.py run --profile $P --harness /abr/coss40/issue36-lm-eval --data-dir /abr/coss40/issue36-kobest-data-002 --model-path $M --output experiments/results/issue37-$P-kobest-001
+python experiments/evaluation/kobest.py run --profile $P --harness $WORK_DIR/issue36-lm-eval --data-dir $WORK_DIR/issue36-kobest-data-002 --model-path $M --output experiments/results/issue37-$P-kobest-001
 ```
 
 ## Collection and local checks
@@ -224,7 +226,7 @@ python experiments/evaluation/collect.py --human-run experiments/results/issue36
 python -m unittest discover -s experiments/evaluation/tests -v
 python -m unittest discover -s experiments/baseline/tests -v
 # Optional CPU-only API integration in the benchmark venv; synthetic likelihoods.
-python experiments/evaluation/tests/check_kobest_api.py --harness /abr/coss40/issue36-lm-eval --data-dir /abr/coss40/issue36-kobest-data-002
+python experiments/evaluation/tests/check_kobest_api.py --harness $WORK_DIR/issue36-lm-eval --data-dir $WORK_DIR/issue36-kobest-data-002
 ```
 
 Without labels or KoBEST results, collection reports those dependencies as

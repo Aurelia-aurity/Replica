@@ -2,6 +2,8 @@
 
 학교 GPU에서 실행할 LLM 추론과 개인화 코드를 관리합니다.
 
+서버는 `src/server.py`입니다. 대화 답변은 `--mode persona`의 `Qwen/Qwen3-8B`, 말투 프로필 분석·병합은 `--mode profile-awq`의 `Qwen/Qwen3-32B-AWQ`로 실행합니다(아래 [개인화 API (#78)](#개인화-api-78), [E4 프로필 서빙 (#137)](#e4-프로필-서빙-137) 절). 전체 테스트는 저장소 루트에서 `python3 -m unittest discover -s ai/tests -v`로 실행합니다.
+
 - `src/`: 추론·말투 프로필·RAG 등 서비스 코드
 - `tests/`: AI 코드 테스트
 - `configs/`: 공유 가능한 모델·추론·개인화 설정
@@ -105,7 +107,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ai/tests -p 'test_reco
 
 ## 오프라인 baseline (#13)
 
-`src/baseline.py`는 학교 Slurm GPU 작업 셸에서 로컬 모델을 BF16으로 실행하는 CLI입니다. 기존 GPU 실행 기록은 Qwen2.5-7B-Instruct 기준이며, #43 HTTP 서버는 아래 별도 절에서 다룹니다. 개인화는 후속 과제입니다. 모델 가중치, 체크포인트, 개인 기록, 로컬 검색 색인은 커밋하지 않습니다. 비교·평가는 `experiments/`, 호출 계약은 `contracts/`에서 관리합니다.
+`src/baseline.py`는 학교 Slurm GPU 작업 셸에서 로컬 모델을 BF16으로 실행하는 CLI입니다. 기존 GPU 실행 기록은 Qwen2.5-7B-Instruct 기준이며, #43 HTTP 서버는 아래 별도 절에서 다룹니다. 개인화는 아래 [개인화 API (#78)](#개인화-api-78) 절에서 다룹니다. 모델 가중치, 체크포인트, 개인 기록, 로컬 검색 색인은 커밋하지 않습니다. 비교·평가는 `experiments/`, 호출 계약은 `contracts/`에서 관리합니다.
 
 ### 확인된 환경과 검증 상태
 
@@ -122,7 +124,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ai/tests -p 'test_reco
 이전 사용자 실행에서 RTX A6000 48 GB, driver 525.105.17, CUDA 연산과 BF16 단일 질문 응답을 확인했습니다. 그 실행은 이번 CLI의 검증을 대신하지 않습니다. `nvidia-smi`의 CUDA 12.0 표시는 driver 지원 정보입니다.
 
 - GPU 없는 mock 검사는 로딩 옵션·배치·입력·오류 처리 계약을 확인합니다.
-- 새 CLI의 실제 GPU 실행: 2026-10-09 사용자 제공 GPU-NODE-A 로그에서 checkpoint 4/4 로딩과 응답 생성을 확인했습니다. Codex가 직접 서버에서 실행한 것은 아닙니다. 종료 코드는 별도로 전달받지 않았습니다.
+- 새 CLI의 실제 GPU 실행: 2026-10-09 사용자 제공 GPU-NODE-A 로그에서 checkpoint 4/4 로딩과 응답 생성을 확인했습니다. 문서 작성자가 서버에서 직접 실행한 결과는 아닙니다. 종료 코드는 별도로 전달받지 않았습니다.
 - 모델 다운로드 revision: `a09a35458c702b33eeacc393d103063234e8bc28`. 2026-10-09 사용자 제공 LOGIN-NODE-A 출력에서 다운로드 메타데이터(`download/*.metadata`)의 첫 줄을 대조해 이 SHA 한 개만 확인했습니다. 해당 메타데이터의 revision 일치 근거이며 모델 파일의 해시·무결성 검사 결과는 아닙니다.
 - `requirements.txt`는 관측한 직접 의존성을 고정합니다. `requirements-observed.txt`에는 2026-10-09 사용자가 GPU-NODE-A에서 전달한 전체 설치 목록 40개를 기록했습니다. pip·setuptools와 전이 의존성도 포함한 관측 스냅샷이며, wheel hash를 검증한 lock 또는 새 환경에서 재설치를 검증한 결과는 아닙니다.
 
@@ -206,7 +208,7 @@ mock 검사는 GPU·모델·네트워크 없이 실행합니다. 실제 검증�
 
 ### 출력과 가드 정책 (PROPOSAL)
 
-아래 기본값은 모두 **PROPOSAL**이며 윤서준(backend)·임재성(DB)의 확인이 남아 있습니다. `contracts/`는 수정하지 않았습니다.
+아래 기본값은 #78 구현 때 **PROPOSAL**로 정한 값입니다. 백엔드·AI 호출 명세의 담당자 검토·합의 상태는 [`contracts/backend-ai/review-status.md`](../contracts/backend-ai/review-status.md)에서 확인합니다.
 
 - 모델은 한 번의 호출에서 `{"message":"...","evidence_used":[1]}` JSON을 출력합니다. 서버는 1부터 시작하는 인용 번호를 입력 근거의 `chunk_id` UUID로 변환합니다. 빈 목록도 허용합니다. 깨진 JSON, 필드 불일치, 범위 밖·중복·비정수 번호는 복구나 baseline 재호출 없이 `500 INFERENCE_FAILED`로 처리합니다. 반환된 ID는 모델이 선언한 출처이며 사실성을 증명하지 않습니다.
 - `max_new_tokens`는 기존과 같은 총 `1..1024` 예산이며 JSON 구문과 인용 번호도 포함합니다. 짧은 예산에서 JSON이 잘리면 500이 될 수 있습니다. 예산을 늘리거나 자동 재생성하지 않습니다.

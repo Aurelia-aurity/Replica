@@ -50,7 +50,7 @@ Recall@1/3/5는 모든 gold를 찾은 `recall_all`과 하나라도 찾은 `recal
 작업 디렉터리에서 아래 명령을 실제 실행했다. 환경은 Mac Apple M5, Python 3.12.15, MPS다.
 
 ```bash
-cd /Users/admin/Project/Replica/.local-work/worktrees/issue59/experiments/rag
+cd experiments/rag
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
 uv pip freeze --python .venv/bin/python
@@ -80,7 +80,7 @@ pytest는 `37 passed, 2 warnings in 0.29s`였다. 경고는 외부 Typer/Click�
 세 조건의 시스템 메시지와 질문은 같고 `<evidence>` 블록 안의 JSON만 다르다. 근거 객체에는 `chunk_id`, `record_id`, `text_version_id`, `content`, `speaker_role`만 넣는다. 현재 `ai/configs/baseline.json`의 guarded 프롬프트에 코퍼스의 이름·관계·말높임·정보 제공자 호칭을 덧붙인다. 해요체와 하게체도 원래 metadata대로 유지한다.
 
 ```bash
-cd /Users/admin/Project/Replica/.local-work/worktrees/issue59/experiments/rag
+cd experiments/rag
 .venv/bin/python -m pytest -q test_rag.py test_generate.py
 .venv/bin/python generate.py --dry-run --output .cache/step2-dry-run
 ```
@@ -91,7 +91,7 @@ GPU 생성은 #58의 `experiments/baseline/runtime.py`를 그대로 사용한다
 
 생성 결과는 `generations.jsonl`에 질문·조건·페르소나·분할·유형·전달한 근거 ID, `raw_text`, 최종 `text`, 생성 시간·호출 시간·토큰 수·종료 사유·토큰 해시·상태를 저장한다. 후처리를 하지 않아 성공한 응답의 `raw_text`와 `text`는 같다. #58 runner에 없던 `evidence_used`는 추가하지 않는다. `environment.json`에는 Runtime이 관측한 패키지·GPU·모델 revision과 입력·실행 코드 hash, 프롬프트 hash를 남긴다. 모델 revision은 #58과 마찬가지로 profile의 선언값이며 원격 가중치를 새로 검증한 결과는 아니다.
 
-`run-generate.sbatch`는 #58 r7의 p02/DIS02, GPU 1개, 07:30:00 배정을 따른다. #58에 QoS 지정은 없어 추가하지 않았다. `REPLICA_BASE`, `REPLICA_VENV`, `REPLICA_MODEL`, `REPLICA_OUTPUT`으로 경로를 바꿀 수 있다. 기본값은 과거 실행 자료의 `/abr/coss40/prompt-exp-002`, `/abr/coss40/replica-llm-venv`, `/abr/coss40/replica-models/Qwen3-8B`다. 로그는 제출 디렉터리의 `slurm-rag59-%j.out`에 쓴다. 부모가 파일과 경로를 검토한 뒤 제출하며, 이 작업에서는 제출하지 않았다.
+`run-generate.sbatch`는 #58 r7의 학교 GPU 파티션·노드, GPU 1개, 07:30:00 배정을 따른다. #58에 QoS 지정은 없어 추가하지 않았다. `REPLICA_BASE`, `REPLICA_VENV`, `REPLICA_MODEL`, `REPLICA_OUTPUT`으로 경로를 바꿀 수 있다. 기본값은 과거 실행 때 쓴 학교 GPU 서버 작업 디렉터리 아래의 `prompt-exp-002`, `replica-llm-venv`, `replica-models/Qwen3-8B`다. 로그는 제출 디렉터리의 `slurm-rag59-%j.out`에 쓴다. 부모가 파일과 경로를 검토한 뒤 제출하며, 이 작업에서는 제출하지 않았다.
 
 원격에 해당 checkout과 #59 파일이 있는지, 모델 경로가 유효한지, venv에 `pydantic`·`typer`를 포함한 필요한 의존성이 있는지는 확인하지 않았다. 전체 저장소의 `ai/configs/baseline.json`, #58 결과 `environment.json`, `experiments/baseline/`도 필요하다. 새 가상환경을 만들거나 원격 의존성을 자동 설치하지 않는다.
 
@@ -107,7 +107,7 @@ GPU 생성은 #58의 `experiments/baseline/runtime.py`를 그대로 사용한다
 
 seed 59로 섞은 `blind-items.json`에는 opaque bid와 기록·질문·정답 정보·응답만 남긴다. 조건·질문 ID·페르소나 ID·전달한 근거 ID는 `blind-key-DO-NOT-OPEN.json`에 분리한다. 응답 SHA-256으로 키와 입력을 연결한다. `profiles.json`은 bid별 말높임 목표이며 `preparation.json`에는 입력 hash와 준비 단계의 제약을 쓴다.
 
-기존 judge는 `/Users/admin/Project/Replica/.local-work/aihub/eval-71630/judge-candidates/hybrid_judge.py`에 그대로 둔다. 복사하거나 실행하지 않는다. 현재 지원하는 목표는 `calm`(반말)과 `elder`(해요체)뿐이어서 p5의 하게체 48개 입력은 `unknown`으로 표시한다. 기존 live judge는 `unknown`을 거부한다. 하게체를 해요체로 바꿔 채점해서는 안 된다. 또한 기존 Terra rubric에는 71630·가족·반말이라는 전제가 남아 있다. 전체 240개를 판정하려면 부모가 `.local-work`에서 프로필 지원과 rubric을 합성 코퍼스·관계·말높임에 맞춰 먼저 조정해야 한다. 이 준비 스크립트는 그 변경을 대신하지 않는다.
+기존 judge(`hybrid_judge.py`)는 저장소 밖 로컬 작업 공간에 그대로 둔다. 복사하거나 실행하지 않는다. 현재 지원하는 목표는 `calm`(반말)과 `elder`(해요체)뿐이어서 p5의 하게체 48개 입력은 `unknown`으로 표시한다. 기존 live judge는 `unknown`을 거부한다. 하게체를 해요체로 바꿔 채점해서는 안 된다. 또한 기존 Terra rubric에는 71630·가족·반말이라는 전제가 남아 있다. 전체 240개를 판정하려면 부모가 저장소 밖 로컬 작업 공간에서 프로필 지원과 rubric을 합성 코퍼스·관계·말높임에 맞춰 먼저 조정해야 한다. 이 준비 스크립트는 그 변경을 대신하지 않는다.
 
 ## 2단계 로컬 검증
 
@@ -156,7 +156,7 @@ or judge labels were opened for this revision.
 ```bash
 .venv/bin/python -m pytest -q
 .venv/bin/python generate.py --prompt-version r3 --dry-run \
-  --output /Users/admin/Project/Replica/.local-work/rag/prompt-r3/dry-run
+  --output NEW_DRY_RUN_DIR
 ```
 
 The existing batch wrapper also accepts `REPLICA_PROMPT_VERSION=r3`; choose a
@@ -635,9 +635,10 @@ No copy into this repository is needed. Run its supplied validator first.
 `run_heldout.py` runs only on CPU and refuses to replace existing exports:
 
 ```bash
-HELDOUT=/Users/admin/Project/Replica/.local-work/rag/heldout/corpus-heldout.json
+HELDOUT_DIR=PATH/heldout  # external held-out corpus directory, not in this repository
+HELDOUT="$HELDOUT_DIR/corpus-heldout.json"
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B \
-  /Users/admin/Project/Replica/.local-work/rag/heldout/validate_heldout.py
+  "$HELDOUT_DIR/validate_heldout.py"
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 \
   .venv/bin/python -B run_heldout.py --corpus "$HELDOUT"
 ```
@@ -704,7 +705,7 @@ are the existing Typer/Click deprecations. `bash -n run-generate.sbatch` and
 because `basedpyright-langserver` is absent. No commits, SSH, GPU generation or
 judge calls were made; tracked historical and running-job result files were
 not changed. The detailed g1 system text, r1 diff and DEV design evidence live
-in the local `.local-work/rag/gen-change/REPORT.md`.
+in a local work report kept outside the repository.
 
 ## pc1 post-generation replay (legacy implementation record)
 
@@ -759,7 +760,7 @@ timings/tokens) stays original; it does not measure postcheck inference.
 
 Only these two existing **local source directories** are selected:
 
-| Source directory under `/Users/admin/Project/Replica/.local-work/worktrees/issue59/experiments/rag/` | Corpus | Conditions | DEV rows |
+| Source directory under `experiments/rag/` | Corpus | Conditions | DEV rows |
 | --- | --- | --- | ---: |
 | `results/retrieval-v2/generation/` | `corpus.json` | `B_v2,C` | 80 (40 each) |
 | `results/generation/` | `history/corpus-r1r3.json` | `A` | 40 |
@@ -782,9 +783,10 @@ Remote file presence has not been checked. Use fresh output paths; existing
 outputs are refused.
 
 ```bash
-export REPLICA_BASE=/abr/coss40/prompt-exp-002
-export REPLICA_VENV=/abr/coss40/replica-llm-venv
-export REPLICA_MODEL=/abr/coss40/replica-models/Qwen3-8B
+# WORK_DIR: work directory on the school GPU server (site-specific)
+export REPLICA_BASE="$WORK_DIR/prompt-exp-002"
+export REPLICA_VENV="$WORK_DIR/replica-llm-venv"
+export REPLICA_MODEL="$WORK_DIR/replica-models/Qwen3-8B"
 cd "$REPLICA_BASE"
 
 REPLICA_SOURCE_DIR="$REPLICA_BASE/experiments/rag/results/retrieval-v2/generation" \
@@ -802,15 +804,15 @@ sbatch --export=ALL experiments/rag/run-postcheck.sbatch
 
 Direct CLI equivalent: `postcheck.py --source-dir DIR --output NEW_DIR --corpus
 MATCHING_CORPUS --split dev --conditions B_v2,C` (use `A` for the old corpus).
-`run-postcheck.sbatch` uses the existing p02/DIS02, one-GPU, 07:30:00 pattern;
+`run-postcheck.sbatch` uses the existing school GPU partition/node, one-GPU, 07:30:00 pattern;
 source/output/corpus are required environment variables, not inferred paths.
 
-The unchanged adoption criteria are
-`/Users/admin/Project/Replica/.local-work/rag/postcheck/ACCEPTANCE_postcheck.md`.
+The unchanged adoption criteria are the local `ACCEPTANCE_postcheck.md`
+(kept outside the repository).
 DEV replay is design evidence only, not a P1-P9 adoption decision. The later
 single held-out decision run and any quality judging remain unperformed.
 DEV source quotations, complete templates, checks and implementation limitations
-are recorded in `/Users/admin/Project/Replica/.local-work/rag/postcheck/REPORT.md`.
+are recorded in a local work report kept outside the repository.
 
 Local verification: entire folder `194 passed, 2 warnings in 4.22s`; only the
 existing Typer/Click deprecations remain. The real CLI parser and persistence
@@ -874,9 +876,10 @@ For DEV replay, use the same two original generation sources/corpora documented
 above, **not the already modified pc1 output**. Prepared commands (not submitted):
 
 ```bash
-export REPLICA_BASE=/abr/coss40/prompt-exp-002
-export REPLICA_VENV=/abr/coss40/replica-llm-venv
-export REPLICA_MODEL=/abr/coss40/replica-models/Qwen3-8B
+# WORK_DIR: work directory on the school GPU server (site-specific)
+export REPLICA_BASE="$WORK_DIR/prompt-exp-002"
+export REPLICA_VENV="$WORK_DIR/replica-llm-venv"
+export REPLICA_MODEL="$WORK_DIR/replica-models/Qwen3-8B"
 cd "$REPLICA_BASE"
 
 REPLICA_POSTCHECK_VERSION=pc1b \
@@ -897,7 +900,7 @@ sbatch --export=ALL experiments/rag/run-postcheck.sbatch
 The fixed `ACCEPTANCE_postcheck.md` remains unchanged. User-supplied pc1 DEV jobs
 29865/29866 motivate this redesign, not a held-out decision. The pc1b prompt,
 five DEV reply walkthroughs and the two additional DEV-A regressions are recorded
-in `/Users/admin/Project/Replica/.local-work/rag/postcheck/REPORT_pc1b.md`.
+in a local work report (`REPORT_pc1b.md`) kept outside the repository.
 
 pc1b local verification: entire folder `269 passed, 2 warnings in 4.34s`;
 both warnings are existing Typer/Click deprecations. CLI option parsing and
@@ -959,22 +962,22 @@ separately measures changes against pc1b.
 Local DEV rebuild commands:
 
 ```bash
-cd /Users/admin/Project/Replica/.local-work/worktrees/issue59/experiments/rag
+cd experiments/rag
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B postcheck.py \
-  --rebuild-from /Users/admin/Project/Replica/.local-work/rag/postcheck/pc1b-dev-v2 \
+  --rebuild-from PATH/pc1b-dev-v2 \
   --version pc1c --split dev --conditions B_v2,C \
-  --output /Users/admin/Project/Replica/.local-work/rag/postcheck/pc1c-dev-v2-questions
+  --output NEW_PATH/pc1c-dev-v2-questions
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B postcheck.py \
-  --rebuild-from /Users/admin/Project/Replica/.local-work/rag/postcheck/pc1b-dev-a \
+  --rebuild-from PATH/pc1b-dev-a \
   --version pc1c --split dev --conditions A \
-  --output /Users/admin/Project/Replica/.local-work/rag/postcheck/pc1c-dev-a-questions
+  --output NEW_PATH/pc1c-dev-a-questions
 ```
 
 Use new output paths when repeating the commands. The actual DEV action counts,
 ten verbatim before/after comparisons and test evidence are recorded in
-`/Users/admin/Project/Replica/.local-work/rag/postcheck/REPORT_pc1c.md`.
+the local work report `REPORT_pc1c.md` (outside the repository).
 The provider-question guard's latest run and five requested examples are in
-`/Users/admin/Project/Replica/.local-work/rag/postcheck/REPORT_pc1c_questions.md`;
+the local `REPORT_pc1c_questions.md` (outside the repository);
 the prior `*-final/` directories remain unchanged as the comparison baseline.
 The fixed acceptance criteria are unchanged. No held-out file was opened and
 no decision job was submitted during this change.

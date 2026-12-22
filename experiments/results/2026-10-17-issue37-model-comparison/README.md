@@ -19,7 +19,7 @@
 
 - 라이선스 및 모델 식별: 6개 모델 모두 `apache-2.0` 라이선스이며 `transformers` 4.57.1에서 `trust_remote_code` 없이 로드했다. revision은 HF API와 다운로드 메타데이터로 확인했고 실제 가중치 동일성은 각 run에 기록한 파일 sha256으로 식별한다.
 - 평가 데이터: 생성 과제는 `replica-issue36-v1`(#36 확정, 2026-10-13 사용자 확인)을 사용했다. KoBEST는 `kobest-lock.json`으로 고정했다(harness `d6de816`, 0-shot, 5과제 4,561문서).
-- 공통 실행 설정: 시스템 프롬프트 `"한국어로 간결하고 자연스럽게 답하세요."`, greedy, 본 출력 160 tokens, 워밍업 3회, 3라운드, `bf16`, `eager` attention, 단일 RTX A6000 48GB(`DIS02`), Python 3.12.7, `torch` `2.7.1+cu118`, `transformers` `4.57.1`.
+- 공통 실행 설정: 시스템 프롬프트 `"한국어로 간결하고 자연스럽게 답하세요."`, greedy, 본 출력 160 tokens, 워밍업 3회, 3라운드, `bf16`, `eager` attention, 단일 RTX A6000 48GB(학교 GPU 노드), Python 3.12.7, `torch` `2.7.1+cu118`, `transformers` `4.57.1`.
 - 모델별 설정 차이(`experiments/evaluation/model-profiles.json`): `qwen3-8b`는 `enable_thinking=False`를 적용했다. `kanana-1.5-8b-instruct-2505`는 KoBEST에서만 `add_bos_token=True`를 켜고, 다른 모델은 `False`로 두었다. 모든 모델은 `generate(..., use_model_defaults=False)`로 실행했다. `transformers` 4.57.1은 4.50 이후 저장된 `generation_config` 값으로 기본값 항목을 덮어써 Qwen3가 샘플링으로 바뀌는 문제가 있어 원본 코드를 확인한 뒤 이를 막았다(`Qwen2.5` 설정은 4.37.0 저장이라 영향 없음).
 - 실행 이력 및 상태: `feat/37-model-comparison`(기준 `e78966c`)의 미커밋 변경을 묶음 002(zip sha256 `f4d4b4d8…`)로 학교 서버에 올려 실행했다. 사전 smoke 작업 `19337` 확인 후 2026-10-17 Slurm 작업 `19338`~`19343`으로 GPU 1개에서 순차 실행(`afterany`)했으며 모델당 1시간 1분~1시간 17분이 걸렸다. 6개 모델 × 생성 3과제 모두 주 시도 60/60 성공, 실패 0, 160-token 상한 도달 0(보충 320-token 실행 없음)으로 끝났고, 같은 문항의 3라운드 출력이 모든 모델·과제에서 동일했다(greedy 결정성). KoBEST도 6개 모델 모두 전체 4,561문서를 재개 없이 1회 완료했다. 기준 모델인 `qwen2.5-7b-instruct`의 결과(QA 50%, 지시 75%, KoBEST 67.54%와 과제별 값)는 #36과 일치했다.
 

@@ -83,7 +83,7 @@ the fixed180-row pilot subset (23 updates), then merged LORA evaluation.
 Each arm produces360 validation replies plus six warmups and six
 4096-input/160-output memory probes. It records training throughput, allocator
 and NVML memory, generator timing and immutable outputs. `dev.sbatch` uses the
-existing school venv, exclusive one-GPU DIS02,42GiB limit and3-hour wall limit.
+existing school venv, exclusive one-GPU school GPU node, 42GiB limit and 3-hour wall limit.
 
 The narrow stem/ending templates and deterministic slot cycling do not establish
 natural-corpus or broad-domain generalization. The register ending heuristic
@@ -194,7 +194,7 @@ causal estimate of the data intervention.
   rows, 72 long B rows and frozen validation are unchanged. PEFT preserves the
   original q/v rank8/alpha16 initialization and pretokenized loss masks; TRL
   collation/packing is not used.
-- **Execution:** The only GPU job completed `0:0` in `00:33:46` on DIS02.
+- **Execution:** The only GPU job completed `0:0` in `00:33:46` on the school GPU node.
   Training took 717.931s for 45 updates, peaked at 34.19GiB device high-water,
   and reduced full validation loss `1.671718 -> 1.112888`. BASE/LORA each
   produced 360 normal replies, six warmups and six real 4096/160 stress calls.

@@ -2,9 +2,11 @@
 
 2026-10-09 기준. Supabase / Supabase Postgres Best Practices 스킬의 최소 권한·RLS·검증 지침을 적용했다.
 
+> 「적용 상태」부터 「최종 점검」까지는 2026-10-09 최초 설계 기록이다(일부 후속 사항 추가). 이후 증분은 「#124 원격 배포와 복구」 이하 절과 날짜가 붙은 `2026*.sql` 파일을 본다.
+
 ## 적용 상태
 
-- 대상: Supabase `Replica` 프로젝트 (`hfmrhmuhcbmskhjagpzg`).
+- 대상: 개발용 Supabase `Replica` 프로젝트 (`hfmrhmuhcbmskhjagpzg`).
 - 기존 이력: `20261008055335 baseline_chat_schema`.
 - 적용한 이력: `20261009073108 replica_db_redesign`.
 - 2026-10-28 추가 이력: `20261028053701 weekend_db_integration`. `weekend_integration.sql`은 요청 ID·종료 사유 컬럼과 v2 시작/완료·전체 시간 기록 RPC 3개의 추가 배포 보관본이다. 기존 RPC 8개는 유지한다. 상세·실제 사용자 검증은 [주말 통합 인계](../../docs/architecture/db-weekend-integration.md)를 참고한다.
@@ -35,7 +37,7 @@
 
 ## 백엔드 전용 DB 함수
 
-아래 함수는 SQL 함수이다. 이를 호출하는 Python DB 접근 계층은 `backend/app/db/`에 구현했으며, [함수 사용 명세](../../docs/architecture/db-python-api.md)를 참고한다. FastAPI HTTP 엔드포인트는 아직 구현하지 않았다.
+아래 함수는 SQL 함수이다. 이를 호출하는 Python DB 접근 계층은 `backend/app/db/`에 구현했으며, [함수 사용 명세](../../docs/architecture/db-python-api.md)를 참고한다. FastAPI HTTP 엔드포인트는 이후 `backend/app/routers/`에 구현했다([백엔드 API 목록](../../backend/README.md#api-목록)).
 
 | 함수 | 백엔드에서 사용할 때 |
 | --- | --- |
@@ -84,12 +86,12 @@ HTTP API, 실제 업로드/다운로드/파일 삭제, AI 서비스 호출, 계�
 
 ## 남은 연동 작업과 주의사항
 
-1. **private Storage 버킷 생성**: `replica-records` 버킷은 아직 없다. Storage API/대시보드에서 private로 만들고 파일 크기·MIME 제한을 정한다. SQL로 Storage 메타데이터를 직접 수정하지 않는다. 업로드/읽기 정책 2개는 생성했다. 경로는 `{user_id}/{record_id}/original`; 서버가 records 예약 행을 먼저 만든다. 원본 덮어쓰기는 허용하지 않는다.
-2. **FastAPI API 연동**: 구현된 Python DB 모듈을 HTTP 엔드포인트에 연결한다. persona/session 생성·조회, 업로드 예약·상태 처리, 초안 저장/조회, 위 8개 함수 호출, 작업 목록 조회는 DB 모듈에 있다. 사용자 인증은 `Database.for_user()`로 확인하고, 모든 server-role 쿼리에는 인증된 소유자 조건을 넣었다. 정상 로그인 사용자의 실제 저장·조회와 다른 사용자 접근 차단은 통합 검증이 남아 있다.
-3. **삭제 worker**: Storage API로 실제 원본 삭제 → 성공 확인 → 영향받은 프로필(출처 및 stale 콘텐츠 포함)·외부 인덱스·학습 산출물 정리 → records 및 파생 자료 삭제 → 남은 단계 0개 확인 → job 완료 순서가 필요하다. 이번 검증은 파일 없는 시험 행의 Storage 완료 표시만 모사했다. DB가 실제 파일 삭제를 확인해 주지는 않는다.
+1. **private Storage 버킷 생성**(이후 생성됨. 백엔드는 `backend/app/clients/storage.py`에서 비공개 버킷 `replica-records`를 사용하며, 개발 환경 확인 내용은 [백엔드 README](../../backend/README.md)의 `POST /records` 행): 2026-10-09 당시 `replica-records` 버킷은 없었다. Storage API/대시보드에서 private로 만들고 파일 크기·MIME 제한을 정한다. SQL로 Storage 메타데이터를 직접 수정하지 않는다. 업로드/읽기 정책 2개는 생성했다. 경로는 `{user_id}/{record_id}/original`; 서버가 records 예약 행을 먼저 만든다. 원본 덮어쓰기는 허용하지 않는다.
+2. **FastAPI API 연동**(이후 구현: `backend/app/routers/`): 구현된 Python DB 모듈을 HTTP 엔드포인트에 연결한다. persona/session 생성·조회, 업로드 예약·상태 처리, 초안 저장/조회, 위 8개 함수 호출, 작업 목록 조회는 DB 모듈에 있다. 사용자 인증은 `Database.for_user()`로 확인하고, 모든 server-role 쿼리에는 인증된 소유자 조건을 넣었다. 정상 로그인 사용자의 실제 저장·조회와 다른 사용자 접근 차단은 통합 검증이 남아 있다.
+3. **삭제 worker**(이후 구현: 아래 「#123 삭제 완료와 업로드 서명 등록」, 백엔드 `DELETION_WORKER_ENABLED`): Storage API로 실제 원본 삭제 → 성공 확인 → 영향받은 프로필(출처 및 stale 콘텐츠 포함)·외부 인덱스·학습 산출물 정리 → records 및 파생 자료 삭제 → 남은 단계 0개 확인 → job 완료 순서가 필요하다. 이번 검증은 파일 없는 시험 행의 Storage 완료 표시만 모사했다. DB가 실제 파일 삭제를 확인해 주지는 않는다.
 4. **대상/계정 삭제**: persona를 deleting으로 숨기고 관련 records 삭제 작업을 먼저 끝낸다. 대화·프로필과 외부 파일/인덱스/adapter까지 삭제한 다음 Auth API로 계정을 제거한다. records의 RESTRICT 외래 키와 삭제 guard는 무심코 하는 cascade 삭제를 막는다. 기존 JWT는 계정 삭제만으로 즉시 무효화되지 않으므로 세션 폐기와 민감 작업의 세션 검증도 필요하다.
 5. **삭제와 기존 응답**: 원본을 삭제해도 과거 대화에 저장된 AI 답변은 자동으로 다시 쓰거나 지우지 않는다. 개인정보 삭제 정책에 따라 관련 대화 삭제/마스킹을 추가해야 한다. 이미 발급된 파일 signed URL의 취소도 RLS만으로 보장하지 못한다.
-6. **임베딩/LoRA**: 임베딩 모델과 차원 미정이라 pgvector의 필터된 정확 검색을 쓴다. 모델 합의와 자료량 측정 후 ANN 인덱스를 추가한다. LoRA 학습 작업/adapter 테이블과 실행은 아직 구현하지 않았다.
+6. **임베딩/LoRA**(이후 임베딩 모델은 `nlpai-lab/KURE-v1`, 1024차원으로 정함: `ai/configs/encoding-candidate.json`, [#171 결과](../../experiments/results/2026-12-11-issue171-main-personalization-flow/README.md) 4절): 2026-10-09 당시 임베딩 모델과 차원 미정이라 pgvector의 필터된 정확 검색을 쓴다. 모델 합의와 자료량 측정 후 ANN 인덱스를 추가한다. LoRA 학습 작업/adapter 테이블과 실행은 아직 구현하지 않았다.
 
 ## 최종 점검
 
