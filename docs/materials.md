@@ -6,7 +6,7 @@
 | --- | --- |
 | 코드, 팀 개발·설계 문서, 기술 결정, 회의록, 협업·AI 활용 기록 | GitHub. 이슈·작업 브랜치·PR로 갱신 |
 | OT·AI-Factory 등 수업·기업 제공 자료, LMS·카카오톡 공지 원문 | Drive. 제공 범위와 공유 권한 유지 |
-| 발표 PDF·시연 영상·논문(익명 심사본)·포스터·배너 | GitHub. 저장소 수록 |
+| 발표 PDF·시연 영상·논문(학회 논문집 수록본)·포스터·배너 | GitHub. 저장소 수록 |
 | 수행계획서·보고서 원본(HWP 등)·편집용 PPTM·제출 증빙 | Drive. 개인정보 포함 원본은 제한 폴더 보관 |
 | 팀·멘토 회의 전사문·녹취 | Drive. GitHub에는 정리한 회의록·결정만 기록 |
 | 요약·문서 링크, 운영 공지·일정 | Notion. 원문과 출처 링크를 함께 안내 |
@@ -25,7 +25,7 @@
 
 ## 최종 산출물
 
-저장소에 수록한 자료는 아래와 같습니다. 계획발표·결과발표 자료에서는 멘토 식별 정보를 뺐고, 포스터·배너 공개본에서는 연락처와 외부 인물 표기를 뺐습니다. 시연 영상은 배경음악이 없는 판본입니다. Drive 원본은 팀용으로 관리하며 확정본과 열람 대상을 확인한 뒤 승인된 링크만 안내합니다. Drive 링크는 권한을 받은 팀 계정에서만 열리므로, 저장소에 수록한 발표 PDF 등 공개본은 아래 표의 저장소 경로에서 확인해 주세요. 원본 열람이 필요하면 Drive에서 접근 권한을 요청해 주시면 검토 후 승인합니다.
+저장소에 수록한 자료는 아래와 같습니다. 계획발표·결과발표 자료에서는 멘토 식별 정보를 뺐고, 포스터·배너 공개본에서는 연락처와 외부 인물 표기를 뺐습니다. 논문은 학회 논문집에 실린 5쪽을 추출해 저자 이메일만 뺐습니다. 시연 영상은 배경음악이 없는 판본입니다. Drive 원본은 팀용으로 관리하며 확정본과 열람 대상을 확인한 뒤 승인된 링크만 안내합니다. Drive 링크는 권한을 받은 팀 계정에서만 열리므로, 저장소에 수록한 발표 PDF 등 공개본은 아래 표의 저장소 경로에서 확인해 주세요. 원본 열람이 필요하면 Drive에서 접근 권한을 요청해 주시면 검토 후 승인합니다.
 
 | 자료 | 저장소 경로 | Drive 관련 자료 | 링크 | 비고 |
 | --- | --- | --- | --- | --- |
@@ -38,7 +38,7 @@
 | 최종 발표 PPTM | - | [03 발표자료](https://drive.google.com/drive/folders/1z7lRkFuPOrIoRhunD4q-EDv_S3jvpezC) | [Drive 파일](https://drive.google.com/file/d/1BPqYlQ69mu6D77OmdNtoIEq8dwkj7CLX/view) | Drive 보관 (팀 접근 필요) |
 | 시연 영상 | [media/replica-demo.mp4](media/replica-demo.mp4) | 03(PPTM 내장 영상) | - | 무음악 공개본 |
 | 최종보고서(산학협력 결과보고서) | - | [04 실적·제출증빙](https://drive.google.com/drive/folders/1FA6lJF114nI4KqlPbmlTQQXZXf7_2sMB) | [Replica_산학협력프로젝트_결과보고서.hwp](https://drive.google.com/file/d/1n27QDSnwbdZBMnFMU-QazEkdndbnZ2w1/view) | 최종본 · Drive 보관(팀 접근 필요) |
-| UCWIT 논문 | [reports/ucwit2026/UCWIT2026_Replica.pdf](reports/ucwit2026/UCWIT2026_Replica.pdf) | 04(논문 DOCX) | - | 익명 심사본 (작업 원고와 별도) |
+| UCWIT 논문 | [reports/ucwit2026/UCWIT2026_Replica.pdf](reports/ucwit2026/UCWIT2026_Replica.pdf) | 04(논문 DOCX) | - | 학회 논문집 수록본 86~90쪽 (작업 원고와 별도) |
 | UCWIT 포스터 | [reports/ucwit2026/poster.pdf](reports/ucwit2026/poster.pdf) | 04(포스터 원본) | - | 공개본 |
 | 산학 X배너 | [reports/banner/Replica_X배너.pdf](reports/banner/Replica_X배너.pdf) | 03 발표자료(편집용 PPTX) | - | 제작 당시 제목 유지 |
 
