@@ -6,7 +6,7 @@
 - `meetings/`: 날짜별 팀 회의·멘토링 결정사항
 - `presentations/`: 수행계획·중간(1~3차)·결과·최종 발표 자료 PDF
 - `media/`: 시연 영상 MP4
-- `reports/`: UCWIT 작업 원고·표·그림·익명 심사본 PDF·포스터(`reports/ucwit2026/`)와 산학 X배너(`reports/banner/`). 개인정보가 포함된 보고서 원본은 Drive에 보관합니다.
+- `reports/`: UCWIT 작업 원고·표·그림·학회 논문집 수록본 PDF·포스터(`reports/ucwit2026/`)와 산학 X배너(`reports/banner/`). 개인정보가 포함된 보고서 원본은 Drive에 보관합니다.
 
 ## 초기 협업 안내
 
